@@ -1,0 +1,16 @@
+[package]
+name = "cut-ir"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Canonical 2D CAM intermediate representation, exact curve primitives, and type-enforced verdict invariants"
+
+[features]
+default = ["lbrn"]
+lbrn = ["dep:lbrn"]
+serde = ["dep:serde"]
+
+[dependencies]
+kurbo = "0.13.1"
+lbrn = { path = "../lbrn", optional = true }
+serde = { version = "1.0.230", features = ["derive"], optional = true }
