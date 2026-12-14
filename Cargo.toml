@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/lbrn", "crates/lbrn-wasm"]
+resolver = "2"

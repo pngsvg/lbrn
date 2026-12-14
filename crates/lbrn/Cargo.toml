@@ -1,0 +1,14 @@
+[package]
+name = "lbrn"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Core LightBurn (.lbrn/.lbrn2) parser and 2D CAM model library"
+
+[features]
+default = []
+serde = ["dep:serde"]
+
+[dependencies]
+roxmltree = "0.21.2"
+serde = { version = "1.0.230", features = ["derive"], optional = true }

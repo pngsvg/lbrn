@@ -1,0 +1,75 @@
+name: CI and GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify, Audit, and Build WASM
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Cargo check workspace
+        run: cargo check --workspace
+
+      - name: Cargo clippy workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Cargo test workspace
+        run: cargo test --workspace
+
+      - name: Install cargo-audit and wasm-bindgen-cli
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,wasm-bindgen-cli@0.2.130
+
+      - name: Generate Cargo.lock if absent and run cargo audit
+        run: |
+          if [ ! -f Cargo.lock ]; then
+            cargo generate-lockfile
+          fi
+          cargo audit
+
+      - name: Build lbrn-wasm for wasm32-unknown-unknown
+        run: cargo build -p lbrn-wasm --target wasm32-unknown-unknown --release
+
+      - name: Generate web WASM bindings
+        run: wasm-bindgen --target web --out-dir web/pkg target/wasm32-unknown-unknown/release/lbrn_wasm.wasm
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web
+
+  deploy:
+    name: Deploy to GitHub Pages
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
