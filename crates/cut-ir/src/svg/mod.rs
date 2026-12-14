@@ -102,8 +102,9 @@ pub fn from_svg_bytes(
         dpi: 96.0,
         ..usvg::Options::default()
     };
-    let tree =
-        usvg::Tree::from_xmltree(&xml_doc, &opt).map_err(|err| SvgError::UsvgError(err.to_string()))?;
+    let resolvers = usvg::Resolvers::default();
+    let tree = usvg::Tree::from_xmltree(&xml_doc, &opt, &resolvers)
+        .map_err(|err| SvgError::UsvgError(err.to_string()))?;
 
     let doc = convert::convert_usvg_tree(&tree, outcome.units, &outcome, limits)?;
     Ok((doc, outcome.audit))

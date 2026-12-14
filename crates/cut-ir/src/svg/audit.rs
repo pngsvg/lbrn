@@ -44,6 +44,7 @@ pub(crate) fn parse_xml_strict<'a>(
     let opts = ParsingOptions {
         allow_dtd: false,
         nodes_limit,
+        ..ParsingOptions::default()
     };
     Document::parse_with_options(text, opts).map_err(|err| match err {
         roxmltree::Error::NodesLimitReached => SvgError::LimitExceeded(format!(
