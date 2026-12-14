@@ -1,3 +1,10 @@
+pub mod preflight;
+
+pub use preflight::{
+    run_preflight, PreflightFinding, PreflightLayerMeta, PreflightMetadata, PreflightMetrics,
+    PreflightOutput, PreflightUnsupported, PreflightWarning, VerdictCounts,
+};
+
 use wasm_bindgen::prelude::*;
 
 /// Returns 4 corners `[x0, y0, x1, y1, x2, y2, x3, y3]` in millimeters
@@ -13,7 +20,7 @@ pub fn version() -> String {
     lbrn::crate_version().to_string()
 }
 
-/// Owned WASM handle holding flat binary RenderPack buffers and serialized JSON metadata.
+/// Owned WASM handle holding flat binary display-list buffers and serialized JSON metadata.
 ///
 /// Each `take_*` method moves ownership out via `std::mem::take` so JS workers can transfer
 /// the underlying TypedArray `ArrayBuffer`s zero-copy to the main thread.
@@ -65,6 +72,20 @@ fn parse_lbrn_inner(bytes: &[u8]) -> Result<ParsedScene, String> {
     })
 }
 
+fn preflight_scene_inner(filename: &str, bytes: &[u8]) -> Result<ParsedScene, String> {
+    let output = preflight::run_preflight(filename, bytes)?;
+    let meta_json = serde_json::to_string(&output.meta)
+        .map_err(|err| format!("Failed to serialize preflight metadata: {err}"))?;
+
+    Ok(ParsedScene {
+        coords: output.coords,
+        ops: output.ops,
+        entity_spans: output.entity_spans,
+        entity_aabbs: output.entity_aabbs,
+        meta_json,
+    })
+}
+
 fn export_lbrn_svg_inner(bytes: &[u8], visible_layers: &[u8]) -> Result<String, String> {
     let doc = lbrn::parse_lbrn(bytes, &lbrn::ParseLimits::default())
         .map_err(|err| err.to_string())?;
@@ -76,6 +97,14 @@ fn export_lbrn_svg_inner(bytes: &[u8], visible_layers: &[u8]) -> Result<String, 
 #[wasm_bindgen]
 pub fn parse_lbrn_bytes(bytes: &[u8]) -> Result<ParsedScene, JsValue> {
     parse_lbrn_inner(bytes).map_err(|msg| JsValue::from_str(&msg))
+}
+
+/// Parses and preflights `.lbrn`, `.lbrn2`, `.svg`, or `.dxf` bytes via `cut-ir` + `cutlint`
+/// and returns a zero-copy `ParsedScene` containing flat display-list buffers and truthful JSON
+/// preflight metadata.
+#[wasm_bindgen]
+pub fn preflight_bytes(filename: &str, bytes: &[u8]) -> Result<ParsedScene, JsValue> {
+    preflight_scene_inner(filename, bytes).map_err(|msg| JsValue::from_str(&msg))
 }
 
 /// Parses raw `.lbrn` or `.lbrn2` bytes and exports a deterministic SVG restricted to

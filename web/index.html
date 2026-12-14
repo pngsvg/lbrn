@@ -7,30 +7,39 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;"
     />
-    <title>LBRN CAM — 2D Laser Geometry &amp; WASM Test Bench</title>
+    <title>LBRN CAM — 2D Laser Preflight &amp; Geometry Inspector</title>
     <meta
       name="description"
-      content="Zero-build WebAssembly and 60 FPS Canvas 2D workshop test bench for parsing, inspecting, and exporting LightBurn .lbrn and .lbrn2 files."
+      content="Local WebAssembly and 60 FPS Canvas 2D laser preflight inspector for LightBurn (.lbrn/.lbrn2), SVG, and DXF files with exact defect pins."
     />
     <style>
       :root {
         --bg-canvas: #0c0f14;
         --bg-surface: #12171f;
-        --bg-elevated: #19212c;
-        --bg-hover: #212b39;
-        --border: #242f3f;
+        --bg-elevated: #18202b;
+        --bg-hover: #202a38;
+        --border: #232e3d;
         --border-strong: #35455c;
         --text-primary: #edf2f7;
-        --text-secondary: #98a8bd;
-        --text-muted: #697a91;
+        --text-secondary: #9aa9be;
+        --text-muted: #6c7d94;
         --accent: #f59e0b;
         --accent-hover: #d97706;
         --accent-ink: #111418;
         --focus-ring: #38bdf8;
-        --ok: #22c55e;
+        --pass: #22c55e;
+        --pass-bg: rgba(34, 197, 94, 0.12);
+        --pass-border: rgba(34, 197, 94, 0.34);
         --warn: #fbbf24;
-        --error: #f87171;
-        --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        --warn-bg: rgba(251, 191, 36, 0.11);
+        --warn-border: rgba(251, 191, 36, 0.34);
+        --fail: #f87171;
+        --fail-bg: rgba(248, 113, 113, 0.12);
+        --fail-border: rgba(248, 113, 113, 0.36);
+        --indeterminate: #a78bfa;
+        --indeterminate-bg: rgba(167, 139, 250, 0.13);
+        --indeterminate-border: rgba(167, 139, 250, 0.38);
+        --font-sans: "Plus Jakarta Sans", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
         --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
       }
 
@@ -84,8 +93,8 @@
       .dropzone {
         position: relative;
         flex: 1;
-        min-width: 180px;
-        max-width: 400px;
+        min-width: 220px;
+        max-width: 460px;
         min-height: 36px;
         display: flex;
         align-items: center;
@@ -133,6 +142,7 @@
         color: var(--text-muted);
         font-family: var(--font-mono);
         font-size: 11px;
+        white-space: nowrap;
         flex-shrink: 0;
       }
 
@@ -141,7 +151,6 @@
         align-items: center;
         gap: 8px;
         flex-shrink: 0;
-        flex-wrap: wrap;
       }
 
       .btn {
@@ -158,17 +167,18 @@
         font-size: 12.5px;
         font-weight: 500;
         white-space: nowrap;
+        flex-shrink: 0;
         cursor: pointer;
         transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
       }
 
       .btn:hover:not(:disabled) {
         background: var(--bg-hover);
-        border-color: #495d78;
+        border-color: #4a5e7a;
       }
 
       .btn:disabled {
-        opacity: 0.45;
+        opacity: 0.42;
         cursor: not-allowed;
       }
 
@@ -187,6 +197,19 @@
       .btn-primary:hover:not(:disabled) {
         background: var(--accent-hover);
         border-color: var(--accent-hover);
+      }
+
+      .btn-compact {
+        min-height: 28px;
+        padding: 3px 9px;
+        font-size: 11.5px;
+        border-radius: 5px;
+      }
+
+      .btn-toggle[aria-pressed="true"] {
+        background: rgba(56, 189, 248, 0.14);
+        border-color: rgba(56, 189, 248, 0.45);
+        color: #7dd3fc;
       }
 
       /* Workspace Split */
@@ -217,13 +240,17 @@
         cursor: grabbing;
       }
 
+      #viewport.is-pin-hover {
+        cursor: pointer;
+      }
+
       .viewport-hud {
         position: absolute;
         left: 14px;
         bottom: 12px;
         display: flex;
         align-items: center;
-        gap: 12px;
+        gap: 10px;
         pointer-events: none;
         font-family: var(--font-mono);
         font-size: 11.5px;
@@ -270,7 +297,7 @@
         pointer-events: auto;
         max-width: 500px;
         padding: 16px 18px;
-        border: 1px solid rgba(248, 113, 113, 0.5);
+        border: 1px solid var(--fail-border);
         border-radius: 8px;
         background: rgba(18, 23, 31, 0.96);
         color: var(--text-primary);
@@ -280,7 +307,7 @@
         margin: 0 0 6px;
         font-size: 14px;
         font-weight: 700;
-        color: var(--error);
+        color: var(--fail);
       }
 
       .viewport-error-body {
@@ -312,19 +339,23 @@
 
       .panel-header {
         display: flex;
-        align-items: baseline;
+        align-items: center;
         justify-content: space-between;
         gap: 10px;
         margin-bottom: 10px;
       }
 
+      .panel-header-right {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
       .panel-heading {
         margin: 0;
-        font-size: 12.5px;
-        font-weight: 700;
-        letter-spacing: 0.02em;
-        text-transform: uppercase;
-        color: var(--text-secondary);
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--text-primary);
       }
 
       .panel-meta {
@@ -332,6 +363,237 @@
         font-size: 11.5px;
         color: var(--text-muted);
         font-variant-numeric: tabular-nums;
+      }
+
+      /* Truthful Verdict Card */
+      .verdict-card {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 12px 14px;
+        border-radius: 7px;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-elevated);
+      }
+
+      .verdict-card[data-verdict="PASS"] {
+        background: var(--pass-bg);
+        border-color: var(--pass-border);
+      }
+
+      .verdict-card[data-verdict="WARN"] {
+        background: var(--warn-bg);
+        border-color: var(--warn-border);
+      }
+
+      .verdict-card[data-verdict="FAIL"] {
+        background: var(--fail-bg);
+        border-color: var(--fail-border);
+      }
+
+      .verdict-card[data-verdict="INDETERMINATE"] {
+        background: var(--indeterminate-bg);
+        border-color: var(--indeterminate-border);
+      }
+
+      .verdict-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .verdict-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-family: var(--font-mono);
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        padding: 2px 8px;
+        border-radius: 4px;
+        border: 1px solid var(--border-strong);
+        color: var(--text-primary);
+        background: rgba(12, 15, 20, 0.55);
+      }
+
+      .verdict-card[data-verdict="PASS"] .verdict-badge {
+        color: var(--pass);
+        border-color: var(--pass-border);
+      }
+
+      .verdict-card[data-verdict="WARN"] .verdict-badge {
+        color: var(--warn);
+        border-color: var(--warn-border);
+      }
+
+      .verdict-card[data-verdict="FAIL"] .verdict-badge {
+        color: var(--fail);
+        border-color: var(--fail-border);
+      }
+
+      .verdict-card[data-verdict="INDETERMINATE"] .verdict-badge {
+        color: var(--indeterminate);
+        border-color: var(--indeterminate-border);
+      }
+
+      .verdict-meta-inline {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+        color: var(--text-secondary);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .verdict-units-warn {
+        color: var(--indeterminate);
+        font-weight: 600;
+      }
+
+      .verdict-summary {
+        margin: 0;
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--text-primary);
+      }
+
+      .verdict-counts {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--text-secondary);
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* Diagnostics Panel */
+      .diag-groups {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .diag-group-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin: 0 0 6px;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--text-secondary);
+      }
+
+      .diag-group-header.is-fail {
+        color: var(--fail);
+      }
+
+      .diag-group-header.is-indeterminate {
+        color: var(--indeterminate);
+      }
+
+      .diag-group-header.is-warn {
+        color: var(--warn);
+      }
+
+      .diag-feed {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: grid;
+        gap: 6px;
+      }
+
+      .diag-item {
+        width: 100%;
+        text-align: left;
+        padding: 8px 10px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--bg-elevated);
+        color: var(--text-primary);
+        font-family: var(--font-sans);
+        font-size: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        transition: border-color 130ms ease, background-color 130ms ease;
+      }
+
+      .diag-item.is-clickable {
+        cursor: pointer;
+      }
+
+      .diag-item.is-clickable:hover {
+        background: var(--bg-hover);
+        border-color: var(--border-strong);
+      }
+
+      .diag-item.is-clickable:focus-visible {
+        outline: 2px solid var(--focus-ring);
+        outline-offset: 1px;
+      }
+
+      .diag-item.is-fail {
+        border-color: rgba(248, 113, 113, 0.25);
+        background: rgba(248, 113, 113, 0.06);
+      }
+
+      .diag-item.is-indeterminate {
+        border-color: rgba(167, 139, 250, 0.28);
+        background: rgba(167, 139, 250, 0.07);
+      }
+
+      .diag-item.is-warn {
+        border-color: rgba(251, 191, 36, 0.24);
+        background: rgba(251, 191, 36, 0.05);
+      }
+
+      .diag-item.is-selected {
+        border-color: var(--focus-ring);
+        background: rgba(56, 189, 248, 0.13);
+      }
+
+      .diag-row-top {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .diag-title {
+        font-weight: 600;
+        color: var(--text-primary);
+      }
+
+      .diag-coords {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--text-muted);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+
+      .diag-item.is-selected .diag-coords {
+        color: #7dd3fc;
+      }
+
+      .diag-detail {
+        color: var(--text-secondary);
+        font-size: 11.5px;
+        word-break: break-word;
+      }
+
+      .diag-suppressed {
+        margin: 6px 0 0;
+        font-size: 11.5px;
+        color: var(--text-muted);
+        font-family: var(--font-mono);
       }
 
       /* Layer Table */
@@ -372,7 +634,7 @@
       }
 
       .layer-row.is-hidden td {
-        opacity: 0.48;
+        opacity: 0.45;
       }
 
       .layer-row.is-no-output td.layer-name-cell {
@@ -402,7 +664,7 @@
       }
 
       .layer-name-cell {
-        max-width: 96px;
+        max-width: 106px;
         overflow: hidden;
         text-overflow: ellipsis;
         color: var(--text-primary);
@@ -465,7 +727,7 @@
       }
 
       .empty-note {
-        margin: 4px 0 0;
+        margin: 2px 0 0;
         font-size: 12px;
         color: var(--text-muted);
       }
@@ -495,41 +757,6 @@
         font-size: 12.5px;
         color: var(--text-primary);
         font-variant-numeric: tabular-nums;
-      }
-
-      /* Diagnostics Feed */
-      .diag-feed {
-        list-style: none;
-        margin: 0;
-        padding: 0;
-        display: grid;
-        gap: 8px;
-      }
-
-      .diag-entry {
-        padding: 8px 10px;
-        border-left: 2px solid var(--warn);
-        background: rgba(251, 191, 36, 0.06);
-        border-radius: 0 4px 4px 0;
-        font-size: 12px;
-      }
-
-      .diag-entry.is-unsupported {
-        border-left-color: #60a5fa;
-        background: rgba(96, 165, 250, 0.07);
-      }
-
-      .diag-entry-title {
-        font-family: var(--font-mono);
-        font-size: 11.5px;
-        font-weight: 600;
-        color: var(--text-primary);
-        margin-bottom: 2px;
-      }
-
-      .diag-entry-detail {
-        color: var(--text-secondary);
-        word-break: break-word;
       }
 
       .legend-line {
@@ -585,11 +812,19 @@
       }
 
       .status-state-ok {
-        color: var(--ok);
+        color: var(--pass);
+      }
+
+      .status-state-warn {
+        color: var(--warn);
       }
 
       .status-state-error {
-        color: var(--error);
+        color: var(--fail);
+      }
+
+      .status-state-indeterminate {
+        color: var(--indeterminate);
       }
 
       @media (max-width: 1020px) {
@@ -639,11 +874,11 @@
           <input
             id="file-input"
             type="file"
-            accept=".lbrn,.lbrn2,.xml"
-            aria-label="Open LightBurn .lbrn or .lbrn2 file"
+            accept=".lbrn,.lbrn2,.svg,.dxf,.xml"
+            aria-label="Open LightBurn, SVG, or DXF file locally"
           />
-          <span class="dropzone-text" id="dropzone-label">Drop .lbrn / .lbrn2 file or click to browse</span>
-          <span class="dropzone-hint">.lbrn / .lbrn2</span>
+          <span class="dropzone-text" id="dropzone-label">Drop LightBurn, SVG, or DXF — 100% local</span>
+          <span class="dropzone-hint">.lbrn2 · .svg · .dxf</span>
         </label>
 
         <div class="topbar-actions">
@@ -651,7 +886,7 @@
             Load Demo File
           </button>
           <button type="button" class="btn" id="btn-benchmark">
-            Run 50k-Node Benchmark
+            50k Benchmark
           </button>
           <button type="button" class="btn" id="btn-fit-view">
             Fit to View
@@ -671,8 +906,11 @@
           ></canvas>
 
           <div class="viewport-hud" id="viewport-hud">
-            <span>Drag to pan · Scroll to zoom · Units: mm</span>
-            <span id="hud-mirror-state">Y-axis: standard</span>
+            <span>Drag to pan · Scroll to zoom</span>
+            <span aria-hidden="true">·</span>
+            <span id="hud-units">Units: mm</span>
+            <span aria-hidden="true">·</span>
+            <span id="hud-axis-state">Y-axis: up</span>
           </div>
 
           <div class="viewport-toast" id="viewport-toast" role="status" aria-live="polite"></div>
@@ -690,7 +928,43 @@
           </div>
         </section>
 
-        <aside class="sidebar" aria-label="Layer Settings and Diagnostics">
+        <aside class="sidebar" aria-label="Preflight Verdict, Diagnostics, and Layers">
+          <section class="panel-section" aria-labelledby="heading-verdict">
+            <div class="verdict-card" id="verdict-card" data-verdict="READY" data-testid="verdict-card">
+              <div class="verdict-top">
+                <span class="verdict-badge" id="verdict-badge" data-testid="verdict-badge">READY</span>
+                <div class="verdict-meta-inline">
+                  <span id="verdict-format">—</span>
+                  <span aria-hidden="true">·</span>
+                  <span id="verdict-units">—</span>
+                </div>
+              </div>
+              <p class="verdict-summary" id="verdict-summary">Waiting for WASM preflight engine…</p>
+              <div class="verdict-counts" id="verdict-counts">100% local · Zero upload</div>
+            </div>
+          </section>
+
+          <section class="panel-section" aria-labelledby="heading-diagnostics">
+            <div class="panel-header">
+              <h2 class="panel-heading" id="heading-diagnostics">Diagnostics</h2>
+              <div class="panel-header-right">
+                <span class="panel-meta" id="diag-count">0 items</span>
+                <button
+                  type="button"
+                  class="btn btn-compact btn-toggle"
+                  id="btn-toggle-pins"
+                  aria-pressed="true"
+                  title="Show or hide defect pins on the canvas"
+                >
+                  Pins
+                </button>
+              </div>
+            </div>
+            <div class="diag-groups" id="diag-groups" aria-live="polite">
+              <p class="empty-note">No defects or warnings.</p>
+            </div>
+          </section>
+
           <section class="panel-section" aria-labelledby="heading-layers">
             <div class="panel-header">
               <h2 class="panel-heading" id="heading-layers">Cut &amp; Tool Layers</h2>
@@ -698,8 +972,8 @@
             </div>
 
             <div class="layer-table-wrap">
-              <table class="layer-table" aria-label="LightBurn layer settings">
-                <thead>
+              <table class="layer-table" aria-label="Layer settings">
+                <thead id="layer-thead">
                   <tr>
                     <th scope="col" aria-label="Visibility">Vis</th>
                     <th scope="col">Layer</th>
@@ -723,7 +997,7 @@
             <div class="legend-line">
               <span class="legend-item">
                 <span class="legend-dash" aria-hidden="true"></span>
-                Tool (T1/T2) &amp; Bitmap bbox
+                Tool (T1/T2) &amp; non-cut
               </span>
               <span class="legend-item">
                 <span class="val-implicit" title="Implicit default (not saved in LightBurn file)">Italic</span>
@@ -752,12 +1026,16 @@
                 <dd id="metric-bounds">—</dd>
               </div>
               <div class="metric-item">
-                <dt>Entities (Drawn / Total)</dt>
+                <dt>Contours (Drawn / Total)</dt>
                 <dd id="metric-entities">—</dd>
               </div>
               <div class="metric-item">
                 <dt>Parse Time</dt>
                 <dd id="metric-parse-ms">—</dd>
+              </div>
+              <div class="metric-item">
+                <dt>Lint Time</dt>
+                <dd id="metric-lint-ms">—</dd>
               </div>
               <div class="metric-item">
                 <dt>Transfer Time</dt>
@@ -767,21 +1045,7 @@
                 <dt>First Render</dt>
                 <dd id="metric-first-render-ms">—</dd>
               </div>
-              <div class="metric-item">
-                <dt>Instantiated Nodes</dt>
-                <dd id="metric-nodes">—</dd>
-              </div>
             </dl>
-          </section>
-
-          <section class="panel-section" aria-labelledby="heading-diagnostics">
-            <div class="panel-header">
-              <h2 class="panel-heading" id="heading-diagnostics">Diagnostics</h2>
-              <span class="panel-meta" id="diag-count">0 items</span>
-            </div>
-            <ul class="diag-feed" id="diag-feed" aria-live="polite">
-              <li class="empty-note">No warnings or unsupported features.</li>
-            </ul>
           </section>
         </aside>
       </main>
@@ -791,6 +1055,8 @@
           <span id="status-state" class="status-value">Initializing WASM…</span>
           <span class="status-sep" aria-hidden="true">·</span>
           <span>Parse <span id="status-parse-ms" class="status-value">—</span></span>
+          <span class="status-sep" aria-hidden="true">·</span>
+          <span>Lint <span id="status-lint-ms" class="status-value">—</span></span>
           <span class="status-sep" aria-hidden="true">·</span>
           <span>Transfer <span id="status-transfer-ms" class="status-value">—</span></span>
           <span class="status-sep" aria-hidden="true">·</span>

@@ -1,4 +1,5 @@
-// Main-thread controller for LBRN CAM PR #1B 60 FPS Canvas 2D & WASM workshop bench.
+// Main-thread controller for LBRN CAM multi-format WASM preflight, 60 FPS Canvas 2D renderer,
+// truthful Verdict panel, grouped plain-English diagnostics, and click-to-zoom defect pins.
 
 const OP_MOVE_TO = 0;
 const OP_LINE_TO = 1;
@@ -11,6 +12,32 @@ const FLAG_DO_OUTPUT_FALSE = 1 << 2;
 
 const IMPLICIT_TOOLTIP = "Implicit default (not saved in LightBurn file)";
 
+const DEFECT_LABELS = {
+  MicroGap: "Micro-Gap",
+  DuplicateOverlap: "Duplicate Cut Line",
+  PartialOverlap: "Overlapping Cut Line",
+  SelfIntersection: "Self-Intersecting Loop",
+  CrossingSegments: "Crossing Cut Lines",
+  OpenContour: "Open Path",
+  TinyStrayContour: "Tiny Stray Speck",
+  ZeroLengthSegment: "Zero-Length Segment",
+  MicroSegment: "Micro-Segment",
+  NarrowBridge: "Narrow Bridge",
+  SmallHole: "Small Hole",
+  NestedWindingError: "Nested Winding Error",
+  UndeclaredUnits: "Missing Physical Units",
+  UnsupportedEntity: "Unsupported Feature",
+  MissingBackupPath: "Missing Text Outline",
+  OutOfBounds: "Out of Bounds",
+  Other: "Geometry Issue",
+};
+
+const PIN_COLORS = {
+  fail: { fill: "rgba(248, 113, 113, 0.28)", stroke: "#f87171", core: "#fee2e2" },
+  warn: { fill: "rgba(251, 191, 36, 0.26)", stroke: "#fbbf24", core: "#fef3c7" },
+  unsupported: { fill: "rgba(167, 139, 250, 0.28)", stroke: "#a78bfa", core: "#ede9fe" },
+};
+
 const canvas = document.getElementById("viewport");
 const ctx = canvas.getContext("2d");
 
@@ -22,12 +49,23 @@ const ui = {
   btnBenchmark: document.getElementById("btn-benchmark"),
   btnFitView: document.getElementById("btn-fit-view"),
   btnExportSvg: document.getElementById("btn-export-svg"),
-  hudMirrorState: document.getElementById("hud-mirror-state"),
+  btnTogglePins: document.getElementById("btn-toggle-pins"),
+  hudUnits: document.getElementById("hud-units"),
+  hudAxisState: document.getElementById("hud-axis-state"),
   viewportToast: document.getElementById("viewport-toast"),
   errorOverlay: document.getElementById("viewport-error"),
   errorTitle: document.getElementById("viewport-error-title"),
   errorMessage: document.getElementById("viewport-error-message"),
+  verdictCard: document.getElementById("verdict-card"),
+  verdictBadge: document.getElementById("verdict-badge"),
+  verdictFormat: document.getElementById("verdict-format"),
+  verdictUnits: document.getElementById("verdict-units"),
+  verdictSummary: document.getElementById("verdict-summary"),
+  verdictCounts: document.getElementById("verdict-counts"),
+  diagCount: document.getElementById("diag-count"),
+  diagGroups: document.getElementById("diag-groups"),
   layerCountMeta: document.getElementById("layer-count-meta"),
+  layerThead: document.getElementById("layer-thead"),
   layerTbody: document.getElementById("layer-tbody"),
   diagVersion: document.getElementById("diag-version"),
   metricActiveLen: document.getElementById("metric-active-len"),
@@ -35,13 +73,12 @@ const ui = {
   metricBounds: document.getElementById("metric-bounds"),
   metricEntities: document.getElementById("metric-entities"),
   metricParseMs: document.getElementById("metric-parse-ms"),
+  metricLintMs: document.getElementById("metric-lint-ms"),
   metricTransferMs: document.getElementById("metric-transfer-ms"),
   metricFirstRenderMs: document.getElementById("metric-first-render-ms"),
-  metricNodes: document.getElementById("metric-nodes"),
-  diagCount: document.getElementById("diag-count"),
-  diagFeed: document.getElementById("diag-feed"),
   statusState: document.getElementById("status-state"),
   statusParseMs: document.getElementById("status-parse-ms"),
+  statusLintMs: document.getElementById("status-lint-ms"),
   statusTransferMs: document.getElementById("status-transfer-ms"),
   statusFirstRenderMs: document.getElementById("status-first-render-ms"),
   statusZoom: document.getElementById("status-zoom"),
@@ -55,8 +92,13 @@ const state = {
   entityAabbs: null,
   meta: null,
   layerColors: new Map(),
+  layerCodes: new Map(),
   visibleLayers: new Set(),
-  mirrorY: false,
+  yUp: true,
+  showPins: true,
+  pins: [],
+  selectedPinId: null,
+  diagElementByPinId: new Map(),
   cssWidth: 1,
   cssHeight: 1,
   dpr: window.devicePixelRatio || 1,
@@ -66,10 +108,12 @@ const state = {
   panY: 0,
   userMovedCamera: false,
   isPanning: false,
+  didDrag: false,
   panStartX: 0,
   panStartY: 0,
   panOriginX: 0,
   panOriginY: 0,
+  cameraAnim: null,
   rafId: null,
   needsRender: false,
   pendingFirstRender: false,
@@ -78,6 +122,7 @@ const state = {
 };
 
 function formatMs(ms) {
+  if (!Number.isFinite(ms)) return "—";
   return `${Number(ms).toFixed(2)} ms`;
 }
 
@@ -95,9 +140,19 @@ function formatNumber(val, decimals = 1) {
   return String(rounded);
 }
 
+function formatCoord(val) {
+  if (!Number.isFinite(val)) return "0.0";
+  const abs = Math.abs(val);
+  if (abs > 0 && abs < 0.05) return val.toFixed(4);
+  return val.toFixed(2);
+}
+
+function humanDefectLabel(code) {
+  if (!code) return "Geometry Issue";
+  return DEFECT_LABELS[code] || String(code).replace(/([a-z])([A-Z])/g, "$1 $2");
+}
+
 function canvasStrokeForHex(hex) {
-  // Preserve canonical LightBurn hex in swatches and SVG, while lifting near-black/deep-blue
-  // layers on the dark #0c0f14 viewport for crisp workshop readability.
   if (typeof hex !== "string") return "#e2e8f0";
   const lower = hex.toLowerCase();
   if (lower === "#000000") return "#e2e8f0";
@@ -132,7 +187,7 @@ function clearError() {
 }
 
 function ySign() {
-  return state.mirrorY ? -1 : 1;
+  return state.yUp ? -1 : 1;
 }
 
 function screenToWorld(sx, sy) {
@@ -142,11 +197,22 @@ function screenToWorld(sx, sy) {
   };
 }
 
+function worldToScreen(wx, wy) {
+  return {
+    x: state.panX + wx * state.scale,
+    y: state.panY + wy * ySign() * state.scale,
+  };
+}
+
 function computeVisibleBounds() {
   const spans = state.entitySpans;
   const aabbs = state.entityAabbs;
   if (!spans || !aabbs || spans.length === 0) {
-    return state.meta && state.meta.bounds ? state.meta.bounds : null;
+    const b = state.meta && state.meta.metrics ? state.meta.metrics.bounds : null;
+    if (Array.isArray(b) && b.length === 4) {
+      return { min_x: b[0], min_y: b[1], max_x: b[2], max_y: b[3] };
+    }
+    return null;
   }
 
   let minX = Infinity;
@@ -157,8 +223,8 @@ function computeVisibleBounds() {
 
   const count = spans.length / 6;
   for (let i = 0; i < count; i += 1) {
-    const cutIndex = spans[i * 6 + 1];
-    if (!state.visibleLayers.has(cutIndex)) {
+    const layerIdx = spans[i * 6 + 1];
+    if (!state.visibleLayers.has(layerIdx)) {
       continue;
     }
     const ab = i * 4;
@@ -174,13 +240,18 @@ function computeVisibleBounds() {
   }
 
   if (!found) {
-    return state.meta && state.meta.bounds ? state.meta.bounds : null;
+    const b = state.meta && state.meta.metrics ? state.meta.metrics.bounds : null;
+    if (Array.isArray(b) && b.length === 4) {
+      return { min_x: b[0], min_y: b[1], max_x: b[2], max_y: b[3] };
+    }
+    return null;
   }
 
   return { min_x: minX, min_y: minY, max_x: maxX, max_y: maxY };
 }
 
 function fitViewToBounds() {
+  state.cameraAnim = null;
   const bounds = computeVisibleBounds() || {
     min_x: 0,
     min_y: 0,
@@ -208,9 +279,50 @@ function fitViewToBounds() {
   updateZoomLabel();
 }
 
+function focusCameraOnPin(pin) {
+  if (!pin || !Array.isArray(pin.coord)) return;
+  const [wx, wy] = pin.coord;
+  if (!Number.isFinite(wx) || !Number.isFinite(wy)) return;
+
+  // Choose tight detail window: ~1 mm view width for micro-gaps so 0.002 mm gaps are unmistakable,
+  // ~10 mm view width for standard crossings/overlaps/warnings.
+  const targetWindowMm = pin.code === "MicroGap" ? 1.0 : 10.0;
+  const minViewportDim = Math.max(120, Math.min(state.cssWidth, state.cssHeight));
+  const targetScale = Math.min(5000, Math.max(state.baseScale * 1.5, minViewportDim / targetWindowMm));
+  const targetPanX = state.cssWidth / 2 - wx * targetScale;
+  const targetPanY = state.cssHeight / 2 - wy * ySign() * targetScale;
+
+  state.userMovedCamera = true;
+  const prefersReduced =
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  if (prefersReduced) {
+    state.cameraAnim = null;
+    state.scale = targetScale;
+    state.panX = targetPanX;
+    state.panY = targetPanY;
+    updateZoomLabel();
+    scheduleRender();
+    return;
+  }
+
+  state.cameraAnim = {
+    startTime: performance.now(),
+    durationMs: 220,
+    fromScale: state.scale,
+    toScale: targetScale,
+    fromPanX: state.panX,
+    toPanX: targetPanX,
+    fromPanY: state.panY,
+    toPanY: targetPanY,
+  };
+  scheduleRender();
+}
+
 function updateZoomLabel() {
   const pct = Math.round((state.scale / Math.max(1e-6, state.baseScale)) * 100);
-  ui.statusZoom.textContent = `Zoom ${pct}%`;
+  ui.statusZoom.textContent = `Zoom ${pct.toLocaleString()}%`;
 }
 
 function scheduleRender() {
@@ -223,7 +335,7 @@ function scheduleRender() {
 function chooseGridStep(scale) {
   const targetPx = 28;
   const rawStep = targetPx / scale;
-  const steps = [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
+  const steps = [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
   for (const step of steps) {
     if (step >= rawStep) return step;
   }
@@ -251,9 +363,10 @@ function drawGrid() {
   ctx.lineWidth = 1;
   ctx.setLineDash([]);
 
-  for (let x = startX; x <= endX; x += step) {
+  for (let x = startX; x <= endX + step * 0.1; x += step) {
     const sx = Math.round(state.panX + x * state.scale) + 0.5;
-    const isMajor = Math.abs(x % majorStep) < 1e-4;
+    const rem = Math.abs(x / majorStep - Math.round(x / majorStep));
+    const isMajor = rem < 1e-4;
     ctx.strokeStyle = isMajor ? "rgba(148, 163, 184, 0.14)" : "rgba(148, 163, 184, 0.05)";
     ctx.beginPath();
     ctx.moveTo(sx, 0);
@@ -261,9 +374,10 @@ function drawGrid() {
     ctx.stroke();
   }
 
-  for (let y = startY; y <= endY; y += step) {
+  for (let y = startY; y <= endY + step * 0.1; y += step) {
     const sy = Math.round(state.panY + y * sign * state.scale) + 0.5;
-    const isMajor = Math.abs(y % majorStep) < 1e-4;
+    const rem = Math.abs(y / majorStep - Math.round(y / majorStep));
+    const isMajor = rem < 1e-4;
     ctx.strokeStyle = isMajor ? "rgba(148, 163, 184, 0.14)" : "rgba(148, 163, 184, 0.05)";
     ctx.beginPath();
     ctx.moveTo(0, sy);
@@ -275,14 +389,14 @@ function drawGrid() {
   const oy = Math.round(state.panY) + 0.5;
 
   if (oy >= -1 && oy <= state.cssHeight + 1) {
-    ctx.strokeStyle = "rgba(248, 113, 113, 0.32)";
+    ctx.strokeStyle = "rgba(248, 113, 113, 0.30)";
     ctx.beginPath();
     ctx.moveTo(0, oy);
     ctx.lineTo(state.cssWidth, oy);
     ctx.stroke();
   }
   if (ox >= -1 && ox <= state.cssWidth + 1) {
-    ctx.strokeStyle = "rgba(74, 222, 128, 0.32)";
+    ctx.strokeStyle = "rgba(74, 222, 128, 0.30)";
     ctx.beginPath();
     ctx.moveTo(ox, 0);
     ctx.lineTo(ox, state.cssHeight);
@@ -290,7 +404,7 @@ function drawGrid() {
   }
 
   if (ox >= 0 && ox <= state.cssWidth - 32 && oy >= 14 && oy <= state.cssHeight) {
-    ctx.fillStyle = "#697a91";
+    ctx.fillStyle = "#6c7d94";
     ctx.font = '500 11px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.fillText("0,0", ox + 5, oy - 5);
   }
@@ -316,7 +430,7 @@ function drawSceneGeometry() {
   const viewMaxY = Math.max(pTL.y, pBR.y);
 
   const entityCount = spans.length / 6;
-  const hairline = 1.25 / state.scale;
+  const hairline = 1.35 / state.scale;
   const dashPattern = [6 / state.scale, 4 / state.scale];
 
   ctx.save();
@@ -337,12 +451,11 @@ function drawSceneGeometry() {
 
   for (let i = 0; i < entityCount; i += 1) {
     const sp = i * 6;
-    const cutIndex = spans[sp + 1];
-    if (!state.visibleLayers.has(cutIndex)) {
+    const layerIdx = spans[sp + 1];
+    if (!state.visibleLayers.has(layerIdx)) {
       continue;
     }
 
-    // Frustum culling against entity world AABB
     const ab = i * 4;
     if (
       aabbs[ab + 2] < viewMinX ||
@@ -360,15 +473,15 @@ function drawSceneGeometry() {
 
     const isDashed = (flags & (FLAG_IS_TOOL_LAYER | FLAG_IS_BITMAP)) !== 0;
     const isDisabled = (flags & FLAG_DO_OUTPUT_FALSE) !== 0;
-    const styleKey = `${cutIndex}|${isDashed ? 1 : 0}|${isDisabled ? 1 : 0}`;
+    const styleKey = `${layerIdx}|${isDashed ? 1 : 0}|${isDisabled ? 1 : 0}`;
 
     if (styleKey !== activeStyleKey) {
       if (drawn > 0 && activeStyleKey !== "") {
         ctx.stroke();
       }
-      const hex = state.layerColors.get(cutIndex) || "#e2e8f0";
+      const hex = state.layerColors.get(layerIdx) || "#e2e8f0";
       ctx.strokeStyle = canvasStrokeForHex(hex);
-      ctx.globalAlpha = isDisabled ? 0.5 : 1.0;
+      ctx.globalAlpha = isDisabled ? 0.48 : 1.0;
       ctx.setLineDash(isDashed ? dashPattern : []);
       ctx.beginPath();
       activeStyleKey = styleKey;
@@ -409,9 +522,129 @@ function drawSceneGeometry() {
   state.drawnEntities = drawn;
 }
 
+function drawDefectPins() {
+  if (!state.showPins || state.pins.length === 0) {
+    return;
+  }
+
+  ctx.save();
+  ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+  ctx.setLineDash([]);
+
+  let selectedPin = null;
+
+  for (const pin of state.pins) {
+    if (pin.id === state.selectedPinId) {
+      selectedPin = pin;
+      continue;
+    }
+    drawSinglePin(pin, false);
+  }
+
+  if (selectedPin !== null) {
+    drawSinglePin(selectedPin, true);
+  }
+
+  ctx.restore();
+}
+
+function drawSinglePin(pin, isSelected) {
+  const screen = worldToScreen(pin.coord[0], pin.coord[1]);
+  if (
+    screen.x < -28 ||
+    screen.x > state.cssWidth + 28 ||
+    screen.y < -28 ||
+    screen.y > state.cssHeight + 28
+  ) {
+    return;
+  }
+
+  const palette = PIN_COLORS[pin.kind] || PIN_COLORS.fail;
+
+  // Constant screen-space halo (7 px radius) + crisp center dot
+  ctx.beginPath();
+  ctx.arc(screen.x, screen.y, 7, 0, Math.PI * 2);
+  ctx.fillStyle = palette.fill;
+  ctx.fill();
+  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = palette.stroke;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(screen.x, screen.y, 2.6, 0, Math.PI * 2);
+  ctx.fillStyle = palette.core;
+  ctx.fill();
+
+  if (isSelected) {
+    // High-contrast selection ring + 4-tick precision crosshair
+    ctx.beginPath();
+    ctx.arc(screen.x, screen.y, 13.5, 0, Math.PI * 2);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#38bdf8";
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(screen.x, screen.y, 16.5, 0, Math.PI * 2);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.72)";
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(screen.x - 21, screen.y);
+    ctx.lineTo(screen.x - 10, screen.y);
+    ctx.moveTo(screen.x + 10, screen.y);
+    ctx.lineTo(screen.x + 21, screen.y);
+    ctx.moveTo(screen.x, screen.y - 21);
+    ctx.lineTo(screen.x, screen.y - 10);
+    ctx.moveTo(screen.x, screen.y + 10);
+    ctx.lineTo(screen.x, screen.y + 21);
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = "#e0f2fe";
+    ctx.stroke();
+  }
+}
+
+function findPinAtScreen(sx, sy, hitRadiusPx = 12) {
+  if (!state.showPins || state.pins.length === 0) return null;
+  let best = null;
+  let bestDistSq = hitRadiusPx * hitRadiusPx;
+
+  for (const pin of state.pins) {
+    const pos = worldToScreen(pin.coord[0], pin.coord[1]);
+    const dx = pos.x - sx;
+    const dy = pos.y - sy;
+    const d2 = dx * dx + dy * dy;
+    if (d2 <= bestDistSq) {
+      bestDistSq = d2;
+      best = pin;
+    }
+  }
+  return best;
+}
+
 function renderFrame() {
   state.rafId = null;
-  if (!state.needsRender) {
+
+  if (state.cameraAnim !== null) {
+    const anim = state.cameraAnim;
+    const elapsed = performance.now() - anim.startTime;
+    const rawT = Math.min(1, Math.max(0, elapsed / anim.durationMs));
+    // Smooth ease-out cubic settling curve
+    const t = 1 - Math.pow(1 - rawT, 3);
+
+    state.scale = anim.fromScale + (anim.toScale - anim.fromScale) * t;
+    state.panX = anim.fromPanX + (anim.toPanX - anim.fromPanX) * t;
+    state.panY = anim.fromPanY + (anim.toPanY - anim.fromPanY) * t;
+    updateZoomLabel();
+
+    if (rawT >= 1) {
+      state.cameraAnim = null;
+    } else {
+      state.needsRender = true;
+    }
+  }
+
+  if (!state.needsRender && state.cameraAnim === null) {
     return;
   }
   state.needsRender = false;
@@ -424,6 +657,7 @@ function renderFrame() {
 
   drawGrid();
   drawSceneGeometry();
+  drawDefectPins();
 
   const renderMs = performance.now() - start;
   const totalEntities = state.entitySpans ? state.entitySpans.length / 6 : 0;
@@ -434,6 +668,10 @@ function renderFrame() {
     const formatted = formatMs(renderMs);
     ui.statusFirstRenderMs.textContent = formatted;
     ui.metricFirstRenderMs.textContent = formatted;
+  }
+
+  if (state.cameraAnim !== null && state.rafId === null) {
+    state.rafId = requestAnimationFrame(renderFrame);
   }
 }
 
@@ -469,12 +707,12 @@ function updateDynamicMetrics() {
   let visibleActiveLen = 0;
   let visibleNonOutputLen = 0;
 
-  for (const layer of meta.layers) {
-    if (!state.visibleLayers.has(layer.cut_index)) {
+  for (const layer of meta.layers || []) {
+    if (!state.visibleLayers.has(layer.index)) {
       continue;
     }
-    const doOutput = layer.resolved && layer.resolved.do_output ? layer.resolved.do_output.value : true;
-    if (layer.is_tool_layer || !doOutput) {
+    const isNonOutput = layer.is_tool_layer || !layer.do_output || layer.operation === "Image";
+    if (isNonOutput) {
       visibleNonOutputLen += layer.cut_length_mm || 0;
     } else {
       visibleActiveLen += layer.cut_length_mm || 0;
@@ -491,6 +729,311 @@ function updateDynamicMetrics() {
     ui.metricBounds.textContent = `${w.toFixed(1)} × ${h.toFixed(1)} mm`;
   } else {
     ui.metricBounds.textContent = "—";
+  }
+}
+
+function renderVerdictCard() {
+  const meta = state.meta;
+  if (!meta) return;
+
+  // Verdict string comes authoritatively from Rust `cut_ir::Verdict::as_str()` — never recomputed in JS.
+  const verdict = String(meta.verdict || "INDETERMINATE");
+  const counts = meta.verdict_counts || {
+    fail: 0,
+    warn: 0,
+    unsupported: 0,
+    ingest_warnings: 0,
+    suppressed_findings: 0,
+  };
+
+  ui.verdictCard.setAttribute("data-verdict", verdict);
+  ui.verdictBadge.textContent = verdict;
+  ui.verdictFormat.textContent = String(meta.format || "unknown").toUpperCase();
+
+  if (meta.units === "undeclared") {
+    ui.verdictUnits.textContent = "Undeclared units";
+    ui.verdictUnits.className = "verdict-units-warn";
+  } else {
+    ui.verdictUnits.textContent = `Units: ${meta.units}`;
+    ui.verdictUnits.className = "";
+  }
+
+  let summary = "";
+  if (verdict === "PASS") {
+    summary = "Clean — no cut defects found";
+  } else if (verdict === "FAIL") {
+    const n = counts.fail;
+    summary = `${n} geometry defect${n === 1 ? "" : "s"} need attention`;
+  } else if (verdict === "INDETERMINATE") {
+    if (meta.units === "undeclared" && counts.unsupported > 0) {
+      summary = `Cannot verify — missing physical units and ${counts.unsupported} unsupported item${counts.unsupported === 1 ? "" : "s"}`;
+    } else if (meta.units === "undeclared") {
+      summary = "Cannot verify — file does not declare physical units";
+    } else {
+      summary = `Cannot verify — ${counts.unsupported} unsupported item${counts.unsupported === 1 ? "" : "s"} skipped`;
+    }
+  } else {
+    const totalWarn = counts.warn + counts.ingest_warnings;
+    summary = `${totalWarn} warning${totalWarn === 1 ? "" : "s"} to review before cutting`;
+  }
+  ui.verdictSummary.textContent = summary;
+
+  const totalWarnings = counts.warn + counts.ingest_warnings;
+  const parts = [
+    `${counts.fail} defect${counts.fail === 1 ? "" : "s"}`,
+    `${counts.unsupported} unsupported`,
+    `${totalWarnings} warning${totalWarnings === 1 ? "" : "s"}`,
+  ];
+  ui.verdictCounts.textContent = parts.join(" · ");
+
+  // Mirror authoritative verdict in status bar
+  ui.statusState.textContent = `Verdict: ${verdict}`;
+  if (verdict === "PASS") {
+    ui.statusState.className = "status-value status-state-ok";
+  } else if (verdict === "FAIL") {
+    ui.statusState.className = "status-value status-state-error";
+  } else if (verdict === "INDETERMINATE") {
+    ui.statusState.className = "status-value status-state-indeterminate";
+  } else {
+    ui.statusState.className = "status-value status-state-warn";
+  }
+}
+
+function selectPin(pinId, options = { zoom: false, scrollSidebar: false }) {
+  state.selectedPinId = pinId;
+
+  for (const [id, el] of state.diagElementByPinId.entries()) {
+    el.classList.toggle("is-selected", id === pinId);
+  }
+
+  const targetPin = state.pins.find((p) => p.id === pinId) || null;
+  if (targetPin && options.zoom) {
+    if (!state.showPins) {
+      state.showPins = true;
+      ui.btnTogglePins.setAttribute("aria-pressed", "true");
+    }
+    focusCameraOnPin(targetPin);
+  } else {
+    scheduleRender();
+  }
+
+  if (options.scrollSidebar) {
+    const el = state.diagElementByPinId.get(pinId);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+}
+
+function buildDiagnosticEntry(entry, styleClass) {
+  const li = document.createElement("li");
+  const hasPin = Array.isArray(entry.coord) && entry.coord.length === 2;
+  const el = document.createElement(hasPin ? "button" : "div");
+  if (hasPin) {
+    el.type = "button";
+  }
+  el.className = `diag-item ${styleClass}${hasPin ? " is-clickable" : ""}`;
+  if (hasPin && entry.pinId === state.selectedPinId) {
+    el.classList.add("is-selected");
+  }
+
+  const top = document.createElement("div");
+  top.className = "diag-row-top";
+
+  const title = document.createElement("span");
+  title.className = "diag-title";
+  const layerSuffix = entry.layerLabel ? ` · ${entry.layerLabel}` : "";
+  title.textContent = `${entry.title}${layerSuffix}`;
+  top.appendChild(title);
+
+  if (hasPin) {
+    const coordSpan = document.createElement("span");
+    coordSpan.className = "diag-coords";
+    coordSpan.textContent = `(${formatCoord(entry.coord[0])}, ${formatCoord(entry.coord[1])}) mm`;
+    top.appendChild(coordSpan);
+  }
+
+  el.appendChild(top);
+
+  const detail = document.createElement("div");
+  detail.className = "diag-detail";
+  detail.textContent = entry.detail;
+  el.appendChild(detail);
+
+  if (hasPin) {
+    el.dataset.pinId = entry.pinId;
+    el.addEventListener("click", () => {
+      selectPin(entry.pinId, { zoom: true, scrollSidebar: false });
+    });
+    state.diagElementByPinId.set(entry.pinId, el);
+  }
+
+  li.appendChild(el);
+  return li;
+}
+
+function renderDiagnostics() {
+  const meta = state.meta;
+  ui.diagGroups.textContent = "";
+  state.pins = [];
+  state.diagElementByPinId.clear();
+
+  if (!meta) {
+    ui.diagCount.textContent = "0 items";
+    const p = document.createElement("p");
+    p.className = "empty-note";
+    p.textContent = "No defects or warnings.";
+    ui.diagGroups.appendChild(p);
+    return;
+  }
+
+  const failEntries = [];
+  const blockerEntries = [];
+  const warnEntries = [];
+
+  for (const f of meta.findings || []) {
+    const isFail = f.severity === "Fail";
+    const pinId = `finding-${f.id}`;
+    const coord = Array.isArray(f.pin) && f.pin.length === 2 ? f.pin : null;
+    const layerLabel =
+      f.layer_index !== null && f.layer_index !== undefined
+        ? state.layerCodes.get(f.layer_index) || `L${f.layer_index}`
+        : "";
+
+    if (coord) {
+      state.pins.push({
+        id: pinId,
+        kind: isFail ? "fail" : "warn",
+        code: f.code,
+        coord,
+        label: humanDefectLabel(f.code),
+      });
+    }
+
+    const entry = {
+      pinId,
+      title: humanDefectLabel(f.code),
+      layerLabel,
+      detail: f.message,
+      coord,
+    };
+
+    if (isFail) {
+      failEntries.push(entry);
+    } else {
+      warnEntries.push(entry);
+    }
+  }
+
+  if (meta.units === "undeclared") {
+    blockerEntries.push({
+      pinId: "blocker-units",
+      title: "Missing Physical Units",
+      layerLabel: "",
+      detail:
+        "This file does not specify millimeters or inches. Set explicit units before laser cutting to avoid scale errors.",
+      coord: null,
+    });
+  }
+
+  for (const u of meta.unsupported_entities || []) {
+    const pinId = `unsupported-${u.id}`;
+    const coord = Array.isArray(u.location) && u.location.length === 2 ? u.location : null;
+    if (coord) {
+      state.pins.push({
+        id: pinId,
+        kind: "unsupported",
+        code: "UnsupportedEntity",
+        coord,
+        label: u.tag_or_type,
+      });
+    }
+    blockerEntries.push({
+      pinId,
+      title: `Unsupported: ${u.tag_or_type}`,
+      layerLabel: u.entity_id !== null && u.entity_id !== undefined ? `#${u.entity_id}` : "",
+      detail: u.reason,
+      coord,
+    });
+  }
+
+  for (const w of meta.ingest_warnings || []) {
+    const pinId = `warning-${w.id}`;
+    const coord = Array.isArray(w.location) && w.location.length === 2 ? w.location : null;
+    if (coord) {
+      state.pins.push({
+        id: pinId,
+        kind: "warn",
+        code: w.code,
+        coord,
+        label: humanDefectLabel(w.code),
+      });
+    }
+    warnEntries.push({
+      pinId,
+      title: humanDefectLabel(w.code),
+      layerLabel: w.entity_id !== null && w.entity_id !== undefined ? `#${w.entity_id}` : "",
+      detail: w.message,
+      coord,
+    });
+  }
+
+  const total = failEntries.length + blockerEntries.length + warnEntries.length;
+  ui.diagCount.textContent = `${total} item${total === 1 ? "" : "s"}`;
+
+  if (total === 0) {
+    const p = document.createElement("p");
+    p.className = "empty-note";
+    p.textContent = "Clean geometry — zero defects, blockers, or warnings.";
+    ui.diagGroups.appendChild(p);
+    return;
+  }
+
+  const sections = [
+    {
+      label: `Cut Defects (${failEntries.length})`,
+      headerClass: "is-fail",
+      itemClass: "is-fail",
+      entries: failEntries,
+    },
+    {
+      label: `Unsupported & Blockers (${blockerEntries.length})`,
+      headerClass: "is-indeterminate",
+      itemClass: "is-indeterminate",
+      entries: blockerEntries,
+    },
+    {
+      label: `Warnings (${warnEntries.length})`,
+      headerClass: "is-warn",
+      itemClass: "is-warn",
+      entries: warnEntries,
+    },
+  ];
+
+  for (const sec of sections) {
+    if (sec.entries.length === 0) continue;
+
+    const wrap = document.createElement("div");
+    const heading = document.createElement("h3");
+    heading.className = `diag-group-header ${sec.headerClass}`;
+    heading.textContent = sec.label;
+    wrap.appendChild(heading);
+
+    const list = document.createElement("ul");
+    list.className = "diag-feed";
+    for (const entry of sec.entries) {
+      list.appendChild(buildDiagnosticEntry(entry, sec.itemClass));
+    }
+    wrap.appendChild(list);
+    ui.diagGroups.appendChild(wrap);
+  }
+
+  const suppressed = meta.verdict_counts ? meta.verdict_counts.suppressed_findings : 0;
+  if (suppressed > 0) {
+    const note = document.createElement("p");
+    note.className = "diag-suppressed";
+    note.textContent = `+${suppressed.toLocaleString()} additional findings capped per category`;
+    ui.diagGroups.appendChild(note);
   }
 }
 
@@ -547,11 +1090,45 @@ function renderLayerTable() {
   const meta = state.meta;
   ui.layerTbody.textContent = "";
 
+  const isLbrn = meta && (meta.format === "lbrn" || meta.format === "lbrn2");
+
+  // Adapt table header cleanly between LightBurn (full cut settings) and SVG/DXF (operation + contours + length).
+  ui.layerThead.textContent = "";
+  const headTr = document.createElement("tr");
+  const cols = isLbrn
+    ? [
+        { text: "Vis", num: false },
+        { text: "Layer", num: false },
+        { text: "Name", num: false },
+        { text: "Mode", num: false },
+        { text: "Spd", num: true },
+        { text: "Pwr", num: true },
+        { text: "Pass", num: true },
+        { text: "Kerf", num: true },
+        { text: "Len", num: true },
+      ]
+    : [
+        { text: "Vis", num: false },
+        { text: "Layer", num: false },
+        { text: "Name", num: false },
+        { text: "Op", num: false },
+        { text: "Paths", num: true },
+        { text: "Len", num: true },
+      ];
+  for (const col of cols) {
+    const th = document.createElement("th");
+    th.scope = "col";
+    if (col.num) th.className = "num";
+    th.textContent = col.text;
+    headTr.appendChild(th);
+  }
+  ui.layerThead.appendChild(headTr);
+
   if (!meta || !meta.layers || meta.layers.length === 0) {
     ui.layerCountMeta.textContent = "0 layers";
     const tr = document.createElement("tr");
     const td = document.createElement("td");
-    td.colSpan = 9;
+    td.colSpan = cols.length;
     td.className = "empty-note";
     td.textContent = "No cut or tool layers found.";
     tr.appendChild(td);
@@ -562,9 +1139,9 @@ function renderLayerTable() {
   ui.layerCountMeta.textContent = `${meta.layers.length} layer${meta.layers.length === 1 ? "" : "s"}`;
 
   for (const layer of meta.layers) {
-    const isVisible = state.visibleLayers.has(layer.cut_index);
-    const resolved = layer.resolved;
-    const isNoOutput = !layer.is_tool_layer && resolved.do_output && resolved.do_output.value === false;
+    const isVisible = state.visibleLayers.has(layer.index);
+    const resolved = layer.resolved || null;
+    const isNoOutput = !layer.is_tool_layer && layer.do_output === false;
 
     const tr = document.createElement("tr");
     tr.className = "layer-row";
@@ -579,15 +1156,15 @@ function renderLayerTable() {
     eyeBtn.setAttribute("aria-pressed", String(isVisible));
     eyeBtn.setAttribute(
       "aria-label",
-      `${isVisible ? "Hide" : "Show"} layer ${layer.code} ${resolved.name.value}`
+      `${isVisible ? "Hide" : "Show"} layer ${layer.code} ${layer.name}`
     );
     eyeBtn.title = isVisible ? `Hide ${layer.code}` : `Show ${layer.code}`;
     eyeBtn.appendChild(createEyeIcon(isVisible));
     eyeBtn.addEventListener("click", () => {
-      if (state.visibleLayers.has(layer.cut_index)) {
-        state.visibleLayers.delete(layer.cut_index);
+      if (state.visibleLayers.has(layer.index)) {
+        state.visibleLayers.delete(layer.index);
       } else {
-        state.visibleLayers.add(layer.cut_index);
+        state.visibleLayers.add(layer.index);
       }
       renderLayerTable();
       updateDynamicMetrics();
@@ -612,32 +1189,47 @@ function renderLayerTable() {
     codeTd.appendChild(idWrap);
     tr.appendChild(codeTd);
 
-    // Name
-    const nameTd = createValueCell(resolved.name, (v) => String(v), "layer-name-cell");
-    nameTd.title = resolved.name.source === "ImplicitDefault"
-      ? `${resolved.name.value} — ${IMPLICIT_TOOLTIP}`
-      : resolved.name.value;
-    tr.appendChild(nameTd);
+    if (isLbrn && resolved) {
+      const nameTd = createValueCell(resolved.name, (v) => String(v), "layer-name-cell");
+      nameTd.title =
+        resolved.name.source === "ImplicitDefault"
+          ? `${resolved.name.value} — ${IMPLICIT_TOOLTIP}`
+          : resolved.name.value;
+      tr.appendChild(nameTd);
 
-    // Mode
-    tr.appendChild(createValueCell(resolved.mode, (v) => String(v), "layer-mode"));
+      tr.appendChild(createValueCell(resolved.mode, (v) => String(v), "layer-mode"));
 
-    // Speed, Power, Passes, Kerf
-    if (layer.is_tool_layer) {
-      for (let k = 0; k < 4; k += 1) {
-        const dashTd = document.createElement("td");
-        dashTd.className = "num";
-        dashTd.textContent = "—";
-        tr.appendChild(dashTd);
+      if (layer.is_tool_layer) {
+        for (let k = 0; k < 4; k += 1) {
+          const dashTd = document.createElement("td");
+          dashTd.className = "num";
+          dashTd.textContent = "—";
+          tr.appendChild(dashTd);
+        }
+      } else {
+        tr.appendChild(createValueCell(resolved.speed, (v) => formatNumber(v, 0), "num"));
+        tr.appendChild(createValueCell(resolved.max_power, (v) => `${formatNumber(v, 0)}%`, "num"));
+        tr.appendChild(createValueCell(resolved.num_passes, (v) => String(v), "num"));
+        tr.appendChild(createValueCell(resolved.kerf, (v) => formatNumber(v, 2), "num"));
       }
     } else {
-      tr.appendChild(createValueCell(resolved.speed, (v) => formatNumber(v, 0), "num"));
-      tr.appendChild(createValueCell(resolved.max_power, (v) => `${formatNumber(v, 0)}%`, "num"));
-      tr.appendChild(createValueCell(resolved.num_passes, (v) => String(v), "num"));
-      tr.appendChild(createValueCell(resolved.kerf, (v) => formatNumber(v, 2), "num"));
+      const nameTd = document.createElement("td");
+      nameTd.className = "layer-name-cell";
+      nameTd.textContent = layer.name;
+      nameTd.title = layer.name;
+      tr.appendChild(nameTd);
+
+      const opTd = document.createElement("td");
+      opTd.className = "layer-mode";
+      opTd.textContent = layer.is_tool_layer ? "Tool" : String(layer.operation || "Cut");
+      tr.appendChild(opTd);
+
+      const cntTd = document.createElement("td");
+      cntTd.className = "num";
+      cntTd.textContent = String(layer.contour_count || 0);
+      tr.appendChild(cntTd);
     }
 
-    // Cut Length
     const lenTd = document.createElement("td");
     lenTd.className = "num";
     lenTd.textContent = layer.cut_length_mm > 0 ? formatLengthMm(layer.cut_length_mm) : "—";
@@ -645,22 +1237,19 @@ function renderLayerTable() {
 
     ui.layerTbody.appendChild(tr);
 
-    // Nested <SubLayer> rows
-    if (Array.isArray(layer.sub_layers) && layer.sub_layers.length > 0) {
+    if (isLbrn && Array.isArray(layer.sub_layers) && layer.sub_layers.length > 0) {
       layer.sub_layers.forEach((sub, idx) => {
         const subTr = document.createElement("tr");
         subTr.className = "sublayer-row";
         if (!isVisible) subTr.classList.add("is-hidden");
 
-        const emptyVis = document.createElement("td");
-        subTr.appendChild(emptyVis);
+        subTr.appendChild(document.createElement("td"));
 
         const subCode = document.createElement("td");
         subCode.colSpan = 2;
         const labelSpan = document.createElement("span");
         labelSpan.className = "sublayer-label";
-        const subTitle = sub.name ? `↳ Sub ${idx} · ${sub.name}` : `↳ Sub ${idx}`;
-        labelSpan.textContent = subTitle;
+        labelSpan.textContent = sub.name ? `↳ Sub ${idx} · ${sub.name}` : `↳ Sub ${idx}`;
         subCode.appendChild(labelSpan);
         subTr.appendChild(subCode);
 
@@ -670,13 +1259,16 @@ function renderLayerTable() {
 
         const subSpeed = document.createElement("td");
         subSpeed.className = "num";
-        subSpeed.textContent = sub.speed !== null && sub.speed !== undefined ? formatNumber(sub.speed, 0) : "—";
+        subSpeed.textContent =
+          sub.speed !== null && sub.speed !== undefined ? formatNumber(sub.speed, 0) : "—";
         subTr.appendChild(subSpeed);
 
         const subPower = document.createElement("td");
         subPower.className = "num";
         subPower.textContent =
-          sub.max_power !== null && sub.max_power !== undefined ? `${formatNumber(sub.max_power, 0)}%` : "—";
+          sub.max_power !== null && sub.max_power !== undefined
+            ? `${formatNumber(sub.max_power, 0)}%`
+            : "—";
         subTr.appendChild(subPower);
 
         const subPasses = document.createElement("td");
@@ -687,7 +1279,8 @@ function renderLayerTable() {
 
         const subKerf = document.createElement("td");
         subKerf.className = "num";
-        subKerf.textContent = sub.kerf !== null && sub.kerf !== undefined ? formatNumber(sub.kerf, 2) : "—";
+        subKerf.textContent =
+          sub.kerf !== null && sub.kerf !== undefined ? formatNumber(sub.kerf, 2) : "—";
         subTr.appendChild(subKerf);
 
         const subLen = document.createElement("td");
@@ -701,61 +1294,8 @@ function renderLayerTable() {
   }
 }
 
-function renderDiagnostics() {
-  const meta = state.meta;
-  ui.diagFeed.textContent = "";
-
-  const warnings = meta && Array.isArray(meta.warnings) ? meta.warnings : [];
-  const unsupported = meta && Array.isArray(meta.unsupported_features) ? meta.unsupported_features : [];
-  const total = warnings.length + unsupported.length;
-
-  ui.diagCount.textContent = `${total} item${total === 1 ? "" : "s"}`;
-
-  if (total === 0) {
-    const li = document.createElement("li");
-    li.className = "empty-note";
-    li.textContent = "No warnings or unsupported features.";
-    ui.diagFeed.appendChild(li);
-    return;
-  }
-
-  for (const w of warnings) {
-    const li = document.createElement("li");
-    li.className = "diag-entry";
-
-    const title = document.createElement("div");
-    title.className = "diag-entry-title";
-    title.textContent = `${w.kind} · Entity #${w.entity_id}`;
-    li.appendChild(title);
-
-    const detail = document.createElement("div");
-    detail.className = "diag-entry-detail";
-    detail.textContent = w.message;
-    li.appendChild(detail);
-
-    ui.diagFeed.appendChild(li);
-  }
-
-  for (const u of unsupported) {
-    const li = document.createElement("li");
-    li.className = "diag-entry is-unsupported";
-
-    const title = document.createElement("div");
-    title.className = "diag-entry-title";
-    const entitySuffix = u.entity_id !== null && u.entity_id !== undefined ? ` · Entity #${u.entity_id}` : "";
-    title.textContent = `UnsupportedFeature · ${u.tag_or_type}${entitySuffix}`;
-    li.appendChild(title);
-
-    const detail = document.createElement("div");
-    detail.className = "diag-entry-detail";
-    detail.textContent = u.reason;
-    li.appendChild(detail);
-
-    ui.diagFeed.appendChild(li);
-  }
-}
-
-// Built-in rich multi-layer workshop demo .lbrn2 fixture
+// Built-in rich multi-layer workshop demo .lbrn2 fixture (upright in Y-up coordinates,
+// with intentional preflight findings so click-to-zoom pins are testable out of the box).
 function buildDemoLbrn2() {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <LightBurnProject AppVersion="1.6.00" FormatVersion="1" MirrorX="False" MirrorY="False">
@@ -813,39 +1353,49 @@ function buildDemoLbrn2() {
   </Shape>
   <Shape Type="Path" CutIndex="0">
     <XForm>1 0 0 1 28 38</XForm>
-    <VertList>V0 24c0x0c0y10c1x0c1y38V30 50c0x14c0y50c1x46c1y50V60 24c0x60c0y38c1x60c1y10V30 0c0x46c0y0c1x14c1y0</VertList>
+    <VertList>V0 24c0x0c0y38c1x0c1y10V30 50c0x46c0y50c1x14c1y50V60 24c0x60c0y10c1x60c1y38V30 0c0x14c0y0c1x46c1y0</VertList>
     <PrimList>B0 1B1 2B2 3B3 0</PrimList>
   </Shape>
   <Shape Type="Ellipse" CutIndex="0" Rx="11" Ry="11">
     <XForm>1 0 0 1 58 63</XForm>
   </Shape>
-  <Shape Type="Polygon" CutIndex="2" W="28" H="28" N="6">
-    <XForm>1 0 0 1 154 84</XForm>
+  <Shape Type="Path" CutIndex="0">
+    <XForm>1 0 0 1 112 24</XForm>
+    <VertList>V0 0V24 0V24 18V0 18V0 0.002</VertList>
+    <PrimList>L0 1L1 2L2 3L3 4</PrimList>
+  </Shape>
+  <Shape Type="Path" CutIndex="0">
+    <XForm>1 0 0 1 142 24</XForm>
+    <VertList>V0 0V18 18V0 18V18 0</VertList>
+    <PrimList>L0 1L2 3</PrimList>
+  </Shape>
+  <Shape Type="Polygon" CutIndex="2" W="24" H="24" N="6">
+    <XForm>1 0 0 1 158 58</XForm>
   </Shape>
   <Shape Type="Text" CutIndex="1" Str="LBRN">
-    <XForm>1 0 0 1 104 28</XForm>
+    <XForm>1 0 0 1 104 82</XForm>
     <BackupPath>
       <Shape Type="Group" CutIndex="1">
-        <XForm>1 0 0 1 104 28</XForm>
+        <XForm>1 0 0 1 104 82</XForm>
         <Children>
           <Shape Type="Path" CutIndex="1">
             <XForm>1 0 0 1 0 0</XForm>
-            <VertList>V0 0V0 18V11 18</VertList>
+            <VertList>V0 18V0 0V11 0</VertList>
             <PrimList>L0 1L1 2</PrimList>
           </Shape>
           <Shape Type="Path" CutIndex="1">
             <XForm>1 0 0 1 16 0</XForm>
-            <VertList>V0 18V0 0V10 0V10 9V0 9V11 9V11 18V0 18</VertList>
+            <VertList>V0 0V0 18V10 18V10 9V0 9V11 9V11 0V0 0</VertList>
             <PrimList>L0 1L1 2L2 3L3 4L4 5L5 6L6 7</PrimList>
           </Shape>
           <Shape Type="Path" CutIndex="1">
             <XForm>1 0 0 1 33 0</XForm>
-            <VertList>V0 18V0 0V10 0V10 9V0 9V11 18</VertList>
+            <VertList>V0 0V0 18V10 18V10 9V0 9V11 0</VertList>
             <PrimList>L0 1L1 2L2 3L3 4L4 5</PrimList>
           </Shape>
           <Shape Type="Path" CutIndex="1">
             <XForm>1 0 0 1 50 0</XForm>
-            <VertList>V0 18V0 0V11 18V11 0</VertList>
+            <VertList>V0 0V0 18V11 0V11 18</VertList>
             <PrimList>L0 1L1 2L2 3</PrimList>
           </Shape>
         </Children>
@@ -853,10 +1403,10 @@ function buildDemoLbrn2() {
     </BackupPath>
   </Shape>
   <Shape Type="Text" CutIndex="2" Str="SERIAL #A-042 (NO BACKUP)">
-    <XForm>1 0 0 1 104 102</XForm>
+    <XForm>1 0 0 1 104 104</XForm>
   </Shape>
   <Shape Type="Bitmap" CutIndex="1" W="28" H="20" Data="AAAA">
-    <XForm>1 0 0 1 118 84</XForm>
+    <XForm>1 0 0 1 118 58</XForm>
   </Shape>
   <Shape Type="Ellipse" CutIndex="3" Rx="4" Ry="4">
     <XForm>1 0 0 1 24 24</XForm>
@@ -870,9 +1420,6 @@ function buildDemoLbrn2() {
   <Shape Type="Ellipse" CutIndex="3" Rx="4" Ry="4">
     <XForm>1 0 0 1 166 102</XForm>
   </Shape>
-  <Shape Type="SplinePreview" CutIndex="0">
-    <XForm>1 0 0 1 95 63</XForm>
-  </Shape>
 </LightBurnProject>`;
 }
 
@@ -880,7 +1427,7 @@ function buildDemoLbrn2() {
 function build50kNodeBenchmarkLbrn2() {
   const cols = 25;
   const rows = 10;
-  const nodesPerPath = 200; // 25 * 10 * 200 = 50,000 vertices
+  const nodesPerPath = 200;
   const cellW = 18;
   const cellH = 18;
   const layerCycle = [0, 1, 2, 5];
@@ -896,14 +1443,12 @@ function build50kNodeBenchmarkLbrn2() {
     `  <Shape Type="Rect" CutIndex="30" W="${cols * cellW + 12}" H="${rows * cellH + 12}" Cr="0"><XForm>1 0 0 1 ${(cols * cellW) / 2} ${(rows * cellH) / 2}</XForm></Shape>\n`,
   ];
 
-  // Build reusable PrimList for a 200-node closed ring
   const primChunks = [];
   for (let i = 0; i < nodesPerPath; i += 1) {
     primChunks.push(`L${i} ${(i + 1) % nodesPerPath}`);
   }
   const sharedPrimList = primChunks.join("");
 
-  // Build reusable 200-node toothed gear VertList centered around (0, 0)
   const vertChunks = [];
   for (let i = 0; i < nodesPerPath; i += 1) {
     const theta = (Math.PI * 2 * i) / nodesPerPath;
@@ -933,13 +1478,13 @@ function build50kNodeBenchmarkLbrn2() {
 
 function sendBytesToWorker(uint8Array, name, source) {
   clearError();
-  ui.statusState.textContent = source === "benchmark" ? "Running 50k benchmark…" : "Parsing…";
+  ui.statusState.textContent = source === "benchmark" ? "Running 50k benchmark…" : "Preflighting…";
   ui.statusState.className = "status-value";
 
   const copy = uint8Array.slice();
   worker.postMessage(
     {
-      type: "parse-bytes",
+      type: "preflight-bytes",
       buffer: copy.buffer,
       name,
       source,
@@ -977,7 +1522,7 @@ worker.addEventListener("message", (event) => {
     return;
   }
 
-  if (msg.type === "parse-result") {
+  if (msg.type === "preflight-result" || msg.type === "parse-result") {
     const receivedEpochMs = performance.timeOrigin + performance.now();
     const transferMs = Math.max(0, receivedEpochMs - Number(msg.sentEpochMs || receivedEpochMs));
 
@@ -987,40 +1532,60 @@ worker.addEventListener("message", (event) => {
     state.entitySpans = new Uint32Array(msg.entitySpansBuffer);
     state.entityAabbs = new Float32Array(msg.entityAabbsBuffer);
     state.meta = JSON.parse(msg.metaJson);
+    state.selectedPinId = null;
 
     state.layerColors.clear();
+    state.layerCodes.clear();
     state.visibleLayers.clear();
     for (const layer of state.meta.layers || []) {
-      state.layerColors.set(layer.cut_index, layer.hex_color);
-      const isHidden = layer.resolved && layer.resolved.hide && layer.resolved.hide.value === true;
-      if (!isHidden) {
-        state.visibleLayers.add(layer.cut_index);
+      const idx = layer.index !== undefined ? layer.index : layer.cut_index;
+      state.layerColors.set(idx, layer.hex_color);
+      state.layerCodes.set(idx, layer.code);
+      if (!layer.hidden) {
+        state.visibleLayers.add(idx);
       }
     }
 
-    state.mirrorY = Boolean(state.meta.project_meta && state.meta.project_meta.mirror_y);
-    ui.hudMirrorState.textContent = state.mirrorY ? "Y-axis: mirrored" : "Y-axis: standard";
+    state.yUp = state.meta.y_up !== undefined ? Boolean(state.meta.y_up) : true;
+    ui.hudAxisState.textContent = state.yUp ? "Y-axis: up" : "Y-axis: down (SVG)";
+    ui.hudUnits.textContent =
+      state.meta.units === "undeclared"
+        ? "Units: undeclared"
+        : `Units: ${state.meta.units || "mm"}`;
 
     const kb = (msg.byteLength / 1024).toFixed(1);
     ui.dropzoneLabel.textContent = `${msg.name} (${kb} KB)`;
-    ui.btnExportSvg.disabled = false;
 
-    const parseStr = formatMs(msg.parseMs);
+    const canExportLbrnSvg = state.meta.format === "lbrn" || state.meta.format === "lbrn2";
+    ui.btnExportSvg.disabled = !canExportLbrnSvg;
+    ui.btnExportSvg.title = canExportLbrnSvg
+      ? "Export visible LightBurn layers to deterministic SVG"
+      : "Clean SVG export is available for LightBurn (.lbrn / .lbrn2) files";
+
+    const parseMs =
+      state.meta.metrics && Number.isFinite(state.meta.metrics.parse_ms)
+        ? state.meta.metrics.parse_ms
+        : Number(msg.totalWorkerMs || 0);
+    const lintMs =
+      state.meta.metrics && Number.isFinite(state.meta.metrics.lint_ms)
+        ? state.meta.metrics.lint_ms
+        : 0;
+
+    const parseStr = formatMs(parseMs);
+    const lintStr = formatMs(lintMs);
     const transferStr = formatMs(transferMs);
+
     ui.statusParseMs.textContent = parseStr;
+    ui.statusLintMs.textContent = lintStr;
     ui.statusTransferMs.textContent = transferStr;
     ui.metricParseMs.textContent = parseStr;
+    ui.metricLintMs.textContent = lintStr;
     ui.metricTransferMs.textContent = transferStr;
     ui.diagVersion.textContent = `lbrn v${msg.wasmVersion}`;
 
-    const nodesCount = state.meta.stats ? state.meta.stats.instantiated_verts : 0;
-    ui.metricNodes.textContent = nodesCount.toLocaleString();
-
-    ui.statusState.textContent = msg.source === "benchmark" ? "50k Benchmark Complete" : "Loaded";
-    ui.statusState.className = "status-value status-state-ok";
-
-    renderLayerTable();
+    renderVerdictCard();
     renderDiagnostics();
+    renderLayerTable();
     updateDynamicMetrics();
 
     state.userMovedCamera = false;
@@ -1029,7 +1594,7 @@ worker.addEventListener("message", (event) => {
     scheduleRender();
 
     if (msg.source === "benchmark") {
-      showToast(`50k Benchmark: Parse ${parseStr} · Transfer ${transferStr}`);
+      showToast(`50k Benchmark: Parse ${parseStr} · Lint ${lintStr} · Transfer ${transferStr}`);
     }
     return;
   }
@@ -1049,7 +1614,7 @@ worker.addEventListener("message", (event) => {
   }
 
   if (msg.type === "error") {
-    const title = msg.action === "export-svg" ? "SVG Export Error" : "Parse / Worker Error";
+    const title = msg.action === "export-svg" ? "SVG Export Error" : "Preflight / Worker Error";
     showError(title, msg.message || "Unknown worker error.");
   }
 });
@@ -1065,6 +1630,12 @@ ui.btnBenchmark.addEventListener("click", run50kBenchmark);
 ui.btnFitView.addEventListener("click", () => {
   state.userMovedCamera = false;
   fitViewToBounds();
+  scheduleRender();
+});
+
+ui.btnTogglePins.addEventListener("click", () => {
+  state.showPins = !state.showPins;
+  ui.btnTogglePins.setAttribute("aria-pressed", String(state.showPins));
   scheduleRender();
 });
 
@@ -1112,9 +1683,11 @@ ui.dropzone.addEventListener("drop", (e) => {
   handleSelectedFile(file);
 });
 
-// Pan & zoom pointer interactions
+// Pan, zoom, and direct canvas pin click-to-select interactions
 canvas.addEventListener("pointerdown", (e) => {
+  state.cameraAnim = null;
   state.isPanning = true;
+  state.didDrag = false;
   state.panStartX = e.clientX;
   state.panStartY = e.clientY;
   state.panOriginX = state.panX;
@@ -1128,21 +1701,43 @@ canvas.addEventListener("pointermove", (e) => {
   const sx = e.clientX - rect.left;
   const sy = e.clientY - rect.top;
   const world = screenToWorld(sx, sy);
-  ui.statusCursor.textContent = `X ${world.x.toFixed(1)} mm · Y ${world.y.toFixed(1)} mm`;
+  const decimals = state.scale >= 20 ? 3 : 1;
+  ui.statusCursor.textContent = `X ${world.x.toFixed(decimals)} mm · Y ${world.y.toFixed(decimals)} mm`;
 
-  if (!state.isPanning) return;
+  if (!state.isPanning) {
+    const hoveredPin = findPinAtScreen(sx, sy, 12);
+    canvas.classList.toggle("is-pin-hover", hoveredPin !== null);
+    return;
+  }
+
+  const dx = e.clientX - state.panStartX;
+  const dy = e.clientY - state.panStartY;
+  if (Math.hypot(dx, dy) > 4) {
+    state.didDrag = true;
+  }
   state.userMovedCamera = true;
-  state.panX = state.panOriginX + (e.clientX - state.panStartX);
-  state.panY = state.panOriginY + (e.clientY - state.panStartY);
+  state.panX = state.panOriginX + dx;
+  state.panY = state.panOriginY + dy;
   scheduleRender();
 });
 
 function endPan(e) {
   if (!state.isPanning) return;
+  const wasClick = !state.didDrag;
   state.isPanning = false;
   canvas.classList.remove("is-panning");
   if (canvas.hasPointerCapture(e.pointerId)) {
     canvas.releasePointerCapture(e.pointerId);
+  }
+
+  if (wasClick && e.type === "pointerup") {
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const hit = findPinAtScreen(sx, sy, 13);
+    if (hit) {
+      selectPin(hit.id, { zoom: false, scrollSidebar: true });
+    }
   }
 }
 
@@ -1153,13 +1748,14 @@ canvas.addEventListener(
   "wheel",
   (e) => {
     e.preventDefault();
+    state.cameraAnim = null;
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
     const before = screenToWorld(sx, sy);
 
-    const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14;
-    const nextScale = Math.min(250, Math.max(0.05, state.scale * factor));
+    const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+    const nextScale = Math.min(5000, Math.max(0.05, state.scale * factor));
     state.userMovedCamera = true;
     state.scale = nextScale;
     state.panX = sx - before.x * state.scale;

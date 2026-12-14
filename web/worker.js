@@ -1,4 +1,5 @@
-// ES module Web Worker for LBRN WASM parsing, zero-copy RenderPack transfer, and SVG export.
+// ES module Web Worker for multi-format WASM preflight (.lbrn, .lbrn2, .svg, .dxf),
+// zero-copy display-list transfer, and deterministic LightBurn SVG export.
 
 let wasmModule = null;
 let cachedInitMs = null;
@@ -61,35 +62,40 @@ async function handleBoot() {
   });
 }
 
-async function handleParseBytes(buffer, name, source) {
+async function handlePreflightBytes(buffer, name, source) {
   const { wasm, initMs } = await ensureWasmReady();
   const rawBytes = new Uint8Array(buffer);
   cachedFileBytes = rawBytes;
   cachedFileName = String(name || "untitled.lbrn2");
 
-  const parseStart = performance.now();
+  const workerStart = performance.now();
   let scene = null;
   try {
-    scene = wasm.parse_lbrn_bytes(rawBytes);
+    if (typeof wasm.preflight_bytes === "function") {
+      scene = wasm.preflight_bytes(cachedFileName, rawBytes);
+    } else {
+      scene = wasm.parse_lbrn_bytes(rawBytes);
+    }
+
     const coords = toOwnedFloat32(scene.take_coords());
     const ops = toOwnedUint8(scene.take_ops());
     const entitySpans = toOwnedUint32(scene.take_entity_spans());
     const entityAabbs = toOwnedFloat32(scene.take_entity_aabbs());
     const metaJson = scene.take_meta_json();
-    const parseMs = performance.now() - parseStart;
+    const totalWorkerMs = performance.now() - workerStart;
     const wasmVersion = wasm.version();
 
     const sentEpochMs = performance.timeOrigin + performance.now();
 
     self.postMessage(
       {
-        type: "parse-result",
+        type: "preflight-result",
         name: cachedFileName,
         source: source || "file",
         byteLength: rawBytes.byteLength,
         wasmVersion,
         initMs,
-        parseMs,
+        totalWorkerMs,
         sentEpochMs,
         metaJson,
         coordsBuffer: coords.buffer,
@@ -138,8 +144,8 @@ self.addEventListener("message", async (event) => {
       return;
     }
 
-    if (message.type === "parse-bytes") {
-      await handleParseBytes(message.buffer, message.name, message.source);
+    if (message.type === "preflight-bytes" || message.type === "parse-bytes") {
+      await handlePreflightBytes(message.buffer, message.name, message.source);
       return;
     }
 
