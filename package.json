@@ -1,0 +1,33 @@
+{
+  "name": "starter-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "node .preview-server.mjs",
+    "build": "node --check web/worker.js && node --check web/app.js && node --check .preview-server.mjs",
+    "start": "node .preview-server.mjs",
+    "lint": "node --check web/worker.js && node --check web/app.js && node --check .preview-server.mjs"
+  },
+  "dependencies": {
+    "clsx": "^2.1.1",
+    "lucide-react": "^0.544.0",
+    "motion": "^12.23.0",
+    "next": "^15.5.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tailwind-merge": "^3.3.1"
+  },
+  "devDependencies": {
+    "@eslint/eslintrc": "^3.3.0",
+    "@tailwindcss/postcss": "^4.1.0",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "eslint": "^9.25.0",
+    "eslint-config-next": "^15.5.0",
+    "tailwindcss": "^4.1.0",
+    "tsx": "^4.19.0",
+    "tw-animate-css": "^1.3.0",
+    "typescript": "^5.8.0"
+  }
+}
