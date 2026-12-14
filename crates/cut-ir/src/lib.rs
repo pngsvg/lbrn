@@ -10,6 +10,11 @@ pub mod from_lbrn;
 #[cfg(feature = "svg")]
 pub mod svg;
 
+#[cfg(feature = "dxf")]
+pub mod dxf;
+
+#[cfg(feature = "dxf")]
+pub use dxf::{from_dxf_bytes, DxfError, DxfParseLimits, DxfRawAudit};
 #[cfg(feature = "lbrn")]
 pub use from_lbrn::from_lbrn_document;
 pub use geom::{BBox, Contour, ContourState, Pt, Segment, Winding};
