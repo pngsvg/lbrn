@@ -3,36 +3,35 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>LBRN CAM — WASM &amp; Canvas Test Bench</title>
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;"
+    />
+    <title>LBRN CAM — 2D Laser Geometry &amp; WASM Test Bench</title>
     <meta
       name="description"
-      content="Zero-build WebAssembly and Canvas 2D workshop test bench for the modular LBRN 2D CAM workspace."
-    />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@600;700&display=swap"
-      rel="stylesheet"
+      content="Zero-build WebAssembly and 60 FPS Canvas 2D workshop test bench for parsing, inspecting, and exporting LightBurn .lbrn and .lbrn2 files."
     />
     <style>
       :root {
         --bg-canvas: #0c0f14;
-        --bg-surface: #131820;
-        --bg-elevated: #1a212c;
-        --border: #252f3f;
-        --border-strong: #344257;
+        --bg-surface: #12171f;
+        --bg-elevated: #19212c;
+        --bg-hover: #212b39;
+        --border: #242f3f;
+        --border-strong: #35455c;
         --text-primary: #edf2f7;
-        --text-secondary: #94a3b8;
-        --text-muted: #64748b;
+        --text-secondary: #98a8bd;
+        --text-muted: #697a91;
         --accent: #f59e0b;
         --accent-hover: #d97706;
         --accent-ink: #111418;
         --focus-ring: #38bdf8;
         --ok: #22c55e;
+        --warn: #fbbf24;
         --error: #f87171;
-        --font-display: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
-        --font-body: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
-        --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+        --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
       }
 
       *,
@@ -48,8 +47,8 @@
         height: 100%;
         background: var(--bg-canvas);
         color: var(--text-primary);
-        font-family: var(--font-body);
-        font-size: 14px;
+        font-family: var(--font-sans);
+        font-size: 13.5px;
         line-height: 1.45;
         -webkit-font-smoothing: antialiased;
       }
@@ -58,40 +57,41 @@
         display: grid;
         grid-template-rows: auto 1fr auto;
         height: 100vh;
-        min-height: 540px;
+        min-height: 560px;
         overflow: hidden;
       }
 
-      /* Top bar */
+      /* Top Workshop Header */
       .topbar {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 24px;
-        padding: 10px 18px;
+        gap: 14px;
+        padding: 9px 16px;
         background: var(--bg-surface);
         border-bottom: 1px solid var(--border);
       }
 
       .brand {
-        font-family: var(--font-display);
         font-size: 15px;
         font-weight: 700;
-        letter-spacing: -0.01em;
+        letter-spacing: -0.015em;
         color: var(--text-primary);
         white-space: nowrap;
         flex-shrink: 0;
       }
 
       .dropzone {
+        position: relative;
         flex: 1;
-        max-width: 440px;
+        min-width: 180px;
+        max-width: 400px;
         min-height: 36px;
         display: flex;
         align-items: center;
-        justify-content: center;
+        justify-content: space-between;
         gap: 10px;
-        padding: 6px 14px;
+        padding: 6px 12px;
         border: 1px dashed var(--border-strong);
         border-radius: 6px;
         background: rgba(255, 255, 255, 0.02);
@@ -99,9 +99,7 @@
         font-size: 12.5px;
         cursor: pointer;
         transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
-        white-space: nowrap;
         overflow: hidden;
-        text-overflow: ellipsis;
       }
 
       .dropzone:hover,
@@ -125,17 +123,25 @@
         white-space: nowrap;
       }
 
+      .dropzone-text {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
       .dropzone-hint {
         color: var(--text-muted);
         font-family: var(--font-mono);
-        font-size: 11.5px;
+        font-size: 11px;
+        flex-shrink: 0;
       }
 
       .topbar-actions {
         display: flex;
         align-items: center;
-        gap: 10px;
+        gap: 8px;
         flex-shrink: 0;
+        flex-wrap: wrap;
       }
 
       .btn {
@@ -143,22 +149,27 @@
         align-items: center;
         justify-content: center;
         min-height: 36px;
-        padding: 7px 14px;
+        padding: 6px 12px;
         border-radius: 6px;
         border: 1px solid var(--border-strong);
         background: var(--bg-elevated);
         color: var(--text-primary);
-        font-family: var(--font-body);
-        font-size: 13px;
+        font-family: var(--font-sans);
+        font-size: 12.5px;
         font-weight: 500;
         white-space: nowrap;
         cursor: pointer;
         transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
       }
 
-      .btn:hover {
-        background: #232c3a;
-        border-color: #465770;
+      .btn:hover:not(:disabled) {
+        background: var(--bg-hover);
+        border-color: #495d78;
+      }
+
+      .btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
       }
 
       .btn:focus-visible {
@@ -173,15 +184,15 @@
         font-weight: 600;
       }
 
-      .btn-primary:hover {
+      .btn-primary:hover:not(:disabled) {
         background: var(--accent-hover);
         border-color: var(--accent-hover);
       }
 
-      /* Main workspace split */
+      /* Workspace Split */
       .workspace {
         display: grid;
-        grid-template-columns: minmax(0, 1fr) 310px;
+        grid-template-columns: minmax(0, 1fr) 468px;
         min-height: 0;
         height: 100%;
       }
@@ -206,15 +217,40 @@
         cursor: grabbing;
       }
 
-      .viewport-overlay {
+      .viewport-hud {
         position: absolute;
-        left: 16px;
-        bottom: 14px;
+        left: 14px;
+        bottom: 12px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
         pointer-events: none;
         font-family: var(--font-mono);
         font-size: 11.5px;
         color: var(--text-muted);
         font-variant-numeric: tabular-nums;
+      }
+
+      .viewport-toast {
+        position: absolute;
+        right: 14px;
+        top: 14px;
+        padding: 7px 12px;
+        border: 1px solid var(--border-strong);
+        border-radius: 6px;
+        background: rgba(18, 23, 31, 0.94);
+        color: var(--text-primary);
+        font-size: 12px;
+        font-family: var(--font-mono);
+        opacity: 0;
+        transform: translateY(-4px);
+        pointer-events: none;
+        transition: opacity 160ms ease, transform 160ms ease;
+      }
+
+      .viewport-toast.is-visible {
+        opacity: 1;
+        transform: translateY(0);
       }
 
       .viewport-error {
@@ -232,17 +268,16 @@
 
       .viewport-error-box {
         pointer-events: auto;
-        max-width: 480px;
-        padding: 18px 20px;
-        border: 1px solid rgba(248, 113, 113, 0.45);
+        max-width: 500px;
+        padding: 16px 18px;
+        border: 1px solid rgba(248, 113, 113, 0.5);
         border-radius: 8px;
-        background: rgba(19, 24, 32, 0.94);
+        background: rgba(18, 23, 31, 0.96);
         color: var(--text-primary);
       }
 
       .viewport-error-title {
         margin: 0 0 6px;
-        font-family: var(--font-display);
         font-size: 14px;
         font-weight: 700;
         color: var(--error);
@@ -250,11 +285,13 @@
 
       .viewport-error-body {
         margin: 0;
-        font-size: 13px;
+        font-size: 12.5px;
         color: var(--text-secondary);
+        font-family: var(--font-mono);
+        word-break: break-word;
       }
 
-      /* Right sidebar */
+      /* Right Workshop Sidebar */
       .sidebar {
         display: flex;
         flex-direction: column;
@@ -265,7 +302,7 @@
       }
 
       .panel-section {
-        padding: 16px 18px;
+        padding: 14px 16px;
         border-bottom: 1px solid var(--border);
       }
 
@@ -273,142 +310,260 @@
         border-bottom: none;
       }
 
-      .panel-heading {
-        margin: 0 0 12px;
-        font-family: var(--font-display);
-        font-size: 13px;
-        font-weight: 700;
-        letter-spacing: 0.01em;
-        color: var(--text-primary);
-      }
-
-      .layer-row {
+      .panel-header {
         display: flex;
-        align-items: center;
+        align-items: baseline;
         justify-content: space-between;
         gap: 10px;
-        padding: 8px 0;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+        margin-bottom: 10px;
       }
 
-      .layer-row:last-of-type {
-        border-bottom: none;
+      .panel-heading {
+        margin: 0;
+        font-size: 12.5px;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+        text-transform: uppercase;
+        color: var(--text-secondary);
       }
 
-      .layer-meta {
+      .panel-meta {
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+        color: var(--text-muted);
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* Layer Table */
+      .layer-table-wrap {
+        overflow-x: auto;
+        margin: 0 -4px;
+        padding: 0 4px;
+      }
+
+      .layer-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .layer-table th {
+        padding: 5px 4px 6px;
+        text-align: left;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--text-muted);
+        border-bottom: 1px solid var(--border);
+        white-space: nowrap;
+      }
+
+      .layer-table th.num,
+      .layer-table td.num {
+        text-align: right;
+        font-family: var(--font-mono);
+      }
+
+      .layer-table td {
+        padding: 6px 4px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+        vertical-align: middle;
+        white-space: nowrap;
+      }
+
+      .layer-row.is-hidden td {
+        opacity: 0.48;
+      }
+
+      .layer-row.is-no-output td.layer-name-cell {
+        text-decoration: line-through;
+        text-decoration-color: var(--text-muted);
+      }
+
+      .layer-id-wrap {
         display: flex;
         align-items: center;
-        gap: 10px;
-        min-width: 0;
+        gap: 5px;
       }
 
-      .layer-name {
-        font-size: 13px;
-        font-weight: 500;
+      .layer-swatch {
+        display: inline-block;
+        width: 11px;
+        height: 11px;
+        border-radius: 2px;
+        border: 1px solid rgba(226, 232, 240, 0.35);
+        flex-shrink: 0;
+      }
+
+      .layer-code {
+        font-family: var(--font-mono);
+        font-weight: 600;
         color: var(--text-primary);
-        white-space: nowrap;
+      }
+
+      .layer-name-cell {
+        max-width: 96px;
         overflow: hidden;
         text-overflow: ellipsis;
+        color: var(--text-primary);
       }
 
-      .layer-sub {
+      .layer-mode {
+        color: var(--text-secondary);
+      }
+
+      .val-implicit {
+        color: var(--text-muted);
+        font-style: italic;
+        text-decoration: underline dotted rgba(148, 163, 184, 0.38);
+        text-underline-offset: 2px;
+        cursor: help;
+      }
+
+      .eye-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 26px;
+        height: 26px;
+        padding: 0;
+        border: 1px solid transparent;
+        border-radius: 4px;
+        background: transparent;
+        color: var(--text-secondary);
+        cursor: pointer;
+        transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+      }
+
+      .eye-btn:hover {
+        background: var(--bg-elevated);
+        border-color: var(--border-strong);
+        color: var(--text-primary);
+      }
+
+      .eye-btn:focus-visible {
+        outline: 2px solid var(--focus-ring);
+        outline-offset: 1px;
+      }
+
+      .eye-btn[aria-pressed="false"] {
+        color: var(--text-muted);
+      }
+
+      .sublayer-row td {
+        padding-top: 4px;
+        padding-bottom: 5px;
+        background: rgba(255, 255, 255, 0.015);
+        color: var(--text-secondary);
+        font-size: 11.5px;
+      }
+
+      .sublayer-label {
+        padding-left: 16px;
+        color: var(--text-muted);
+        font-family: var(--font-mono);
+      }
+
+      .empty-note {
+        margin: 4px 0 0;
+        font-size: 12px;
+        color: var(--text-muted);
+      }
+
+      /* Metrics Grid */
+      .metrics-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px 14px;
+        margin: 0;
+      }
+
+      .metric-item {
+        padding-bottom: 6px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+      }
+
+      .metric-item dt {
+        font-size: 11px;
+        color: var(--text-muted);
+        margin-bottom: 2px;
+      }
+
+      .metric-item dd {
+        margin: 0;
+        font-family: var(--font-mono);
+        font-size: 12.5px;
+        color: var(--text-primary);
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* Diagnostics Feed */
+      .diag-feed {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: grid;
+        gap: 8px;
+      }
+
+      .diag-entry {
+        padding: 8px 10px;
+        border-left: 2px solid var(--warn);
+        background: rgba(251, 191, 36, 0.06);
+        border-radius: 0 4px 4px 0;
+        font-size: 12px;
+      }
+
+      .diag-entry.is-unsupported {
+        border-left-color: #60a5fa;
+        background: rgba(96, 165, 250, 0.07);
+      }
+
+      .diag-entry-title {
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--text-primary);
+        margin-bottom: 2px;
+      }
+
+      .diag-entry-detail {
+        color: var(--text-secondary);
+        word-break: break-word;
+      }
+
+      .legend-line {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        margin-top: 10px;
         font-size: 11.5px;
         color: var(--text-muted);
       }
 
-      .control-stack {
-        display: grid;
-        gap: 12px;
-        margin-top: 12px;
-      }
-
-      .control-row {
-        display: flex;
+      .legend-item {
+        display: inline-flex;
         align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        font-size: 13px;
-        color: var(--text-secondary);
+        gap: 6px;
       }
 
-      .control-row label {
-        cursor: pointer;
+      .legend-dash {
+        display: inline-block;
+        width: 18px;
+        border-top: 1.5px dashed var(--text-secondary);
       }
 
-      input[type="checkbox"] {
-        width: 16px;
-        height: 16px;
-        accent-color: var(--accent);
-        cursor: pointer;
-      }
-
-      input[type="color"] {
-        width: 34px;
-        height: 26px;
-        padding: 0;
-        border: 1px solid var(--border-strong);
-        border-radius: 4px;
-        background: transparent;
-        cursor: pointer;
-      }
-
-      input[type="range"] {
-        width: 116px;
-        accent-color: var(--accent);
-        cursor: pointer;
-      }
-
-      .diag-list {
-        display: grid;
-        gap: 8px;
-        margin: 0;
-      }
-
-      .diag-item {
-        display: flex;
-        align-items: baseline;
-        justify-content: space-between;
-        gap: 12px;
-        padding: 4px 0;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.04);
-      }
-
-      .diag-item:last-child {
-        border-bottom: none;
-      }
-
-      .diag-item dt {
-        font-size: 12px;
-        color: var(--text-secondary);
-      }
-
-      .diag-item dd {
-        margin: 0;
-        font-family: var(--font-mono);
-        font-size: 12px;
-        color: var(--text-primary);
-        font-variant-numeric: tabular-nums;
-        text-align: right;
-      }
-
-      .file-note {
-        margin: 12px 0 0;
-        font-size: 12px;
-        color: var(--text-secondary);
-        line-height: 1.5;
-      }
-
-      /* Bottom status bar */
+      /* Bottom Status Bar */
       .statusbar {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 16px;
-        padding: 7px 18px;
+        padding: 6px 16px;
         background: var(--bg-surface);
         border-top: 1px solid var(--border);
         font-family: var(--font-mono);
-        font-size: 12px;
+        font-size: 11.5px;
         color: var(--text-secondary);
         font-variant-numeric: tabular-nums;
         overflow-x: auto;
@@ -437,7 +592,7 @@
         color: var(--error);
       }
 
-      @media (max-width: 900px) {
+      @media (max-width: 1020px) {
         .app-shell {
           height: auto;
           min-height: 100vh;
@@ -449,6 +604,13 @@
           gap: 10px;
         }
 
+        .topbar-actions {
+          flex: 1 1 100%;
+          min-width: 0;
+          max-width: 100%;
+          flex-wrap: wrap;
+        }
+
         .dropzone {
           order: 3;
           flex-basis: 100%;
@@ -457,7 +619,7 @@
 
         .workspace {
           grid-template-columns: 1fr;
-          grid-template-rows: 58vh auto;
+          grid-template-rows: 54vh auto;
         }
 
         .sidebar {
@@ -478,16 +640,24 @@
             id="file-input"
             type="file"
             accept=".lbrn,.lbrn2,.xml"
-            aria-label="Open LightBurn project file"
+            aria-label="Open LightBurn .lbrn or .lbrn2 file"
           />
-          <span id="dropzone-label">Drop .lbrn / .lbrn2 file or click to inspect</span>
-          <span class="dropzone-hint">Gate 0</span>
+          <span class="dropzone-text" id="dropzone-label">Drop .lbrn / .lbrn2 file or click to browse</span>
+          <span class="dropzone-hint">.lbrn / .lbrn2</span>
         </label>
 
         <div class="topbar-actions">
-          <button type="button" class="btn" id="btn-reset-view">Reset View</button>
-          <button type="button" class="btn btn-primary" id="btn-run-smoke">
-            Run Smoke Test
+          <button type="button" class="btn btn-primary" id="btn-load-demo">
+            Load Demo File
+          </button>
+          <button type="button" class="btn" id="btn-benchmark">
+            Run 50k-Node Benchmark
+          </button>
+          <button type="button" class="btn" id="btn-fit-view">
+            Fit to View
+          </button>
+          <button type="button" class="btn" id="btn-export-svg" disabled>
+            Export Clean SVG
           </button>
         </div>
       </header>
@@ -497,21 +667,24 @@
           <canvas
             id="viewport"
             data-testid="cam-viewport"
-            aria-label="2D vector geometry viewport"
+            aria-label="2D laser geometry viewport"
           ></canvas>
 
-          <div class="viewport-overlay" id="viewport-hint">
-            Drag to pan · Scroll to zoom · Units: mm
+          <div class="viewport-hud" id="viewport-hud">
+            <span>Drag to pan · Scroll to zoom · Units: mm</span>
+            <span id="hud-mirror-state">Y-axis: standard</span>
           </div>
+
+          <div class="viewport-toast" id="viewport-toast" role="status" aria-live="polite"></div>
 
           <div
             class="viewport-error"
             id="viewport-error"
             role="alert"
-            aria-live="polite"
+            aria-live="assertive"
           >
             <div class="viewport-error-box">
-              <h2 class="viewport-error-title">WASM Worker Unavailable</h2>
+              <h2 class="viewport-error-title" id="viewport-error-title">Parse Error</h2>
               <p class="viewport-error-body" id="viewport-error-message"></p>
             </div>
           </div>
@@ -519,116 +692,109 @@
 
         <aside class="sidebar" aria-label="Layer Settings and Diagnostics">
           <section class="panel-section" aria-labelledby="heading-layers">
-            <h2 class="panel-heading" id="heading-layers">Layer Settings</h2>
-
-            <div class="layer-row">
-              <div class="layer-meta">
-                <input
-                  id="layer-visible"
-                  type="checkbox"
-                  checked
-                  aria-label="Toggle C00 Cut Layer visibility"
-                />
-                <div>
-                  <div class="layer-name">C00 · Smoke Test Cut</div>
-                  <div class="layer-sub">Line · 100 × 60 mm</div>
-                </div>
-              </div>
-              <input
-                id="layer-color"
-                type="color"
-                value="#f59e0b"
-                aria-label="Select C00 Cut Layer stroke color"
-              />
+            <div class="panel-header">
+              <h2 class="panel-heading" id="heading-layers">Cut &amp; Tool Layers</h2>
+              <span class="panel-meta" id="layer-count-meta">0 layers</span>
             </div>
 
-            <div class="control-stack">
-              <div class="control-row">
-                <label for="stroke-width">Stroke width (<span id="stroke-width-val">2.0</span> px)</label>
-                <input
-                  id="stroke-width"
-                  type="range"
-                  min="1"
-                  max="4"
-                  step="0.5"
-                  value="2"
-                />
-              </div>
+            <div class="layer-table-wrap">
+              <table class="layer-table" aria-label="LightBurn layer settings">
+                <thead>
+                  <tr>
+                    <th scope="col" aria-label="Visibility">Vis</th>
+                    <th scope="col">Layer</th>
+                    <th scope="col">Name</th>
+                    <th scope="col">Mode</th>
+                    <th scope="col" class="num">Spd</th>
+                    <th scope="col" class="num">Pwr</th>
+                    <th scope="col" class="num">Pass</th>
+                    <th scope="col" class="num">Kerf</th>
+                    <th scope="col" class="num">Len</th>
+                  </tr>
+                </thead>
+                <tbody id="layer-tbody">
+                  <tr>
+                    <td colspan="9" class="empty-note">Waiting for WASM worker…</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
 
-              <div class="control-row">
-                <label for="toggle-grid">Millimeter grid</label>
-                <input id="toggle-grid" type="checkbox" checked />
-              </div>
-
-              <div class="control-row">
-                <label for="toggle-dims">Dimension labels</label>
-                <input id="toggle-dims" type="checkbox" checked />
-              </div>
-
-              <div class="control-row">
-                <label for="toggle-vertices">Corner vertices</label>
-                <input id="toggle-vertices" type="checkbox" checked />
-              </div>
+            <div class="legend-line">
+              <span class="legend-item">
+                <span class="legend-dash" aria-hidden="true"></span>
+                Tool (T1/T2) &amp; Bitmap bbox
+              </span>
+              <span class="legend-item">
+                <span class="val-implicit" title="Implicit default (not saved in LightBurn file)">Italic</span>
+                Implicit default
+              </span>
             </div>
           </section>
 
-          <section class="panel-section" aria-labelledby="heading-diagnostics">
-            <h2 class="panel-heading" id="heading-diagnostics">Diagnostics</h2>
-            <dl class="diag-list">
-              <div class="diag-item">
-                <dt>Core Version</dt>
-                <dd id="diag-version">—</dd>
+          <section class="panel-section" aria-labelledby="heading-metrics">
+            <div class="panel-header">
+              <h2 class="panel-heading" id="heading-metrics">Scene Telemetry</h2>
+              <span class="panel-meta" id="diag-version">—</span>
+            </div>
+
+            <dl class="metrics-grid">
+              <div class="metric-item">
+                <dt>Active Cut Length</dt>
+                <dd id="metric-active-len">—</dd>
               </div>
-              <div class="diag-item">
-                <dt>WASM Init</dt>
-                <dd id="diag-init-ms">—</dd>
+              <div class="metric-item">
+                <dt>Non-Output Length</dt>
+                <dd id="metric-non-output-len">—</dd>
               </div>
-              <div class="diag-item">
-                <dt>Parse / Compute</dt>
-                <dd id="diag-parse-ms">—</dd>
+              <div class="metric-item">
+                <dt>Visible Bounds</dt>
+                <dd id="metric-bounds">—</dd>
               </div>
-              <div class="diag-item">
-                <dt>Canvas Render</dt>
-                <dd id="diag-render-ms">—</dd>
+              <div class="metric-item">
+                <dt>Entities (Drawn / Total)</dt>
+                <dd id="metric-entities">—</dd>
               </div>
-              <div class="diag-item">
-                <dt>Transfer Mode</dt>
-                <dd id="diag-transfer">—</dd>
+              <div class="metric-item">
+                <dt>Parse Time</dt>
+                <dd id="metric-parse-ms">—</dd>
               </div>
-              <div class="diag-item">
-                <dt>Buffer Size</dt>
-                <dd id="diag-bytes">—</dd>
+              <div class="metric-item">
+                <dt>Transfer Time</dt>
+                <dd id="metric-transfer-ms">—</dd>
               </div>
-              <div class="diag-item">
-                <dt>Vertices</dt>
-                <dd id="diag-vertices">—</dd>
+              <div class="metric-item">
+                <dt>First Render</dt>
+                <dd id="metric-first-render-ms">—</dd>
               </div>
-              <div class="diag-item">
-                <dt>Bounding Box</dt>
-                <dd id="diag-bounds">—</dd>
-              </div>
-              <div class="diag-item">
-                <dt>Device Pixel Ratio</dt>
-                <dd id="diag-dpr">—</dd>
+              <div class="metric-item">
+                <dt>Instantiated Nodes</dt>
+                <dd id="metric-nodes">—</dd>
               </div>
             </dl>
-            <p class="file-note" id="diag-file-note">
-              No project file loaded. Gate 0 verifies the Rust → WASM → Worker
-              zero-copy ArrayBuffer → Canvas 2D pipeline.
-            </p>
+          </section>
+
+          <section class="panel-section" aria-labelledby="heading-diagnostics">
+            <div class="panel-header">
+              <h2 class="panel-heading" id="heading-diagnostics">Diagnostics</h2>
+              <span class="panel-meta" id="diag-count">0 items</span>
+            </div>
+            <ul class="diag-feed" id="diag-feed" aria-live="polite">
+              <li class="empty-note">No warnings or unsupported features.</li>
+            </ul>
           </section>
         </aside>
       </main>
 
       <footer class="statusbar" aria-label="Performance and coordinate status bar">
         <div class="status-group">
-          <span id="status-state" class="status-value">Initializing worker…</span>
-          <span class="status-sep" aria-hidden="true">·</span>
-          <span>WASM <span id="status-version" class="status-value">—</span></span>
+          <span id="status-state" class="status-value">Initializing WASM…</span>
           <span class="status-sep" aria-hidden="true">·</span>
           <span>Parse <span id="status-parse-ms" class="status-value">—</span></span>
           <span class="status-sep" aria-hidden="true">·</span>
-          <span>Render <span id="status-render-ms" class="status-value">—</span></span>
+          <span>Transfer <span id="status-transfer-ms" class="status-value">—</span></span>
+          <span class="status-sep" aria-hidden="true">·</span>
+          <span>First Render <span id="status-first-render-ms" class="status-value">—</span></span>
         </div>
         <div class="status-group">
           <span id="status-zoom">Zoom 100%</span>

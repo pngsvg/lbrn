@@ -1,4 +1,36 @@
+# Rust / WASM build outputs
 /target/
 /web/pkg/
 .DS_Store
 *.log
+
+# Local workspace, Node/Next.js, and preview files
+/.aistudio/
+/.preview-server.mjs
+/.playwright-cli/
+/.next/
+/out/
+/build/
+/coverage/
+/node_modules/
+/.pnp
+.pnp.*
+.yarn/*
+/package.json
+/package-lock.json
+/bun.lock
+/metadata.json
+/tsconfig.json
+*.tsbuildinfo
+next-env.d.ts
+/next.config.*
+/eslint.config.*
+/postcss.config.*
+/.env*
+*.pem
+/app/
+/components/
+/lib/
+/public/
+/public/assets/aistudio/
+/test

@@ -1,7 +1,9 @@
-// ES module Web Worker for LBRN WASM execution and zero-copy buffer transfer.
+// ES module Web Worker for LBRN WASM parsing, zero-copy RenderPack transfer, and SVG export.
 
 let wasmModule = null;
 let cachedInitMs = null;
+let cachedFileBytes = null;
+let cachedFileName = "design.lbrn2";
 
 async function ensureWasmReady() {
   if (wasmModule !== null) {
@@ -17,38 +19,111 @@ async function ensureWasmReady() {
   return { wasm: wasmModule, initMs: cachedInitMs };
 }
 
-async function runSmokeTest() {
+function toOwnedFloat32(arr) {
+  if (
+    arr instanceof Float32Array &&
+    arr.byteOffset === 0 &&
+    arr.byteLength === arr.buffer.byteLength
+  ) {
+    return arr;
+  }
+  return new Float32Array(arr);
+}
+
+function toOwnedUint8(arr) {
+  if (
+    arr instanceof Uint8Array &&
+    arr.byteOffset === 0 &&
+    arr.byteLength === arr.buffer.byteLength
+  ) {
+    return arr;
+  }
+  return new Uint8Array(arr);
+}
+
+function toOwnedUint32(arr) {
+  if (
+    arr instanceof Uint32Array &&
+    arr.byteOffset === 0 &&
+    arr.byteLength === arr.buffer.byteLength
+  ) {
+    return arr;
+  }
+  return new Uint32Array(arr);
+}
+
+async function handleBoot() {
   const { wasm, initMs } = await ensureWasmReady();
+  self.postMessage({
+    type: "ready",
+    wasmVersion: wasm.version(),
+    initMs,
+  });
+}
+
+async function handleParseBytes(buffer, name, source) {
+  const { wasm, initMs } = await ensureWasmReady();
+  const rawBytes = new Uint8Array(buffer);
+  cachedFileBytes = rawBytes;
+  cachedFileName = String(name || "untitled.lbrn2");
 
   const parseStart = performance.now();
-  const rawPoints = wasm.smoke_test_box();
-  const wasmVersion = wasm.version();
-  const parseMs = performance.now() - parseStart;
+  let scene = null;
+  try {
+    scene = wasm.parse_lbrn_bytes(rawBytes);
+    const coords = toOwnedFloat32(scene.take_coords());
+    const ops = toOwnedUint8(scene.take_ops());
+    const entitySpans = toOwnedUint32(scene.take_entity_spans());
+    const entityAabbs = toOwnedFloat32(scene.take_entity_aabbs());
+    const metaJson = scene.take_meta_json();
+    const parseMs = performance.now() - parseStart;
+    const wasmVersion = wasm.version();
 
-  // Ensure we own a standalone ArrayBuffer so transferring never detaches WASM memory.
-  const ownedPoints =
-    rawPoints instanceof Float32Array &&
-    rawPoints.byteOffset === 0 &&
-    rawPoints.byteLength === rawPoints.buffer.byteLength
-      ? rawPoints
-      : new Float32Array(rawPoints);
+    const sentEpochMs = performance.timeOrigin + performance.now();
 
-  const byteLength = ownedPoints.byteLength;
-  const vertexCount = Math.floor(ownedPoints.length / 2);
-  const transferBuffer = ownedPoints.buffer;
+    self.postMessage(
+      {
+        type: "parse-result",
+        name: cachedFileName,
+        source: source || "file",
+        byteLength: rawBytes.byteLength,
+        wasmVersion,
+        initMs,
+        parseMs,
+        sentEpochMs,
+        metaJson,
+        coordsBuffer: coords.buffer,
+        opsBuffer: ops.buffer,
+        entitySpansBuffer: entitySpans.buffer,
+        entityAabbsBuffer: entityAabbs.buffer,
+      },
+      [coords.buffer, ops.buffer, entitySpans.buffer, entityAabbs.buffer]
+    );
+  } finally {
+    if (scene && typeof scene.free === "function") {
+      scene.free();
+    }
+  }
+}
 
-  self.postMessage(
-    {
-      type: "smoke-result",
-      buffer: transferBuffer,
-      byteLength,
-      vertexCount,
-      wasmVersion,
-      initMs,
-      parseMs,
-    },
-    [transferBuffer]
-  );
+async function handleExportSvg(visibleLayers) {
+  const { wasm } = await ensureWasmReady();
+  if (!cachedFileBytes) {
+    throw new Error("No LightBurn file is currently loaded for SVG export.");
+  }
+
+  const layersArray = new Uint8Array(Array.isArray(visibleLayers) ? visibleLayers : []);
+  const start = performance.now();
+  const svg = wasm.export_lbrn_svg(cachedFileBytes, layersArray);
+  const exportMs = performance.now() - start;
+
+  const baseName = cachedFileName.replace(/\.(lbrn2?|xml)$/i, "");
+  self.postMessage({
+    type: "svg-result",
+    svg,
+    fileName: `${baseName || "lbrn-export"}.svg`,
+    exportMs,
+  });
 }
 
 self.addEventListener("message", async (event) => {
@@ -58,23 +133,26 @@ self.addEventListener("message", async (event) => {
   }
 
   try {
-    if (message.type === "boot" || message.type === "run-smoke-test") {
-      await runSmokeTest();
+    if (message.type === "boot") {
+      await handleBoot();
       return;
     }
 
-    if (message.type === "inspect-file") {
-      self.postMessage({
-        type: "file-inspected",
-        name: String(message.name || "untitled.lbrn2"),
-        size: Number(message.size || 0),
-      });
+    if (message.type === "parse-bytes") {
+      await handleParseBytes(message.buffer, message.name, message.source);
+      return;
+    }
+
+    if (message.type === "export-svg") {
+      await handleExportSvg(message.visibleLayers);
+      return;
     }
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     self.postMessage({
       type: "error",
-      message: `Failed to initialize ./pkg/lbrn_wasm.js: ${detail}`,
+      action: message.type,
+      message: detail,
     });
   }
 });
