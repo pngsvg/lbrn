@@ -689,4 +689,309 @@ fn zero_length_tiny_stray_and_max_findings_cap() {
     assert_eq!(report.stats.tiny_stray_count, 1);
     assert_eq!(report.stats.zero_length_count, 3);
     assert_eq!(report.stats.suppressed_findings, 7);
+
+    let stray = report
+        .findings
+        .iter()
+        .find(|f| f.code == DefectCode::TinyStrayContour)
+        .expect("TinyStrayContour expected");
+    assert!(stray.extent_mm.is_some_and(|e| (e - 0.14142).abs() < 0.005));
+}
+
+fn closed_square_with_cubic_loop(scale: f64) -> Contour {
+    let x0 = 20.0;
+    let x3 = x0 + 10.0 * scale;
+    make_contour(
+        1,
+        0,
+        vec![
+            Segment::Line {
+                start: Pt::new(0.0, 0.0),
+                end: Pt::new(x0, 0.0),
+            },
+            Segment::CubicBez {
+                p0: Pt::new(x0, 0.0),
+                p1: Pt::new(x0 + 15.0 * scale, 10.0 * scale),
+                p2: Pt::new(x0 - 5.0 * scale, 10.0 * scale),
+                p3: Pt::new(x3, 0.0),
+            },
+            Segment::Line {
+                start: Pt::new(x3, 0.0),
+                end: Pt::new(50.0, 0.0),
+            },
+            Segment::Line {
+                start: Pt::new(50.0, 0.0),
+                end: Pt::new(50.0, 50.0),
+            },
+            Segment::Line {
+                start: Pt::new(50.0, 50.0),
+                end: Pt::new(0.0, 50.0),
+            },
+            Segment::Line {
+                start: Pt::new(0.0, 50.0),
+                end: Pt::new(0.0, 0.0),
+            },
+        ],
+        true,
+    )
+}
+
+#[test]
+fn three_tier_self_intersection_calibration_cubic_and_pairwise() {
+    let layers = vec![make_layer(0, "C00", true, false)];
+
+    // Tier 1: < 0.025 mm tiny cubic foldback (~0.015 mm loop diag) -> ignored, Verdict::Pass
+    let tiny_doc = make_doc(layers.clone(), vec![closed_square_with_cubic_loop(0.004)]);
+    let tiny_rep = lint_document(&tiny_doc, &LintConfig::default());
+    assert!(
+        tiny_rep.findings.is_empty(),
+        "expected sub-0.025 mm cubic foldback to be ignored, got {:?}",
+        tiny_rep.findings
+    );
+    assert!(tiny_rep.verdict_report.is_pass());
+
+    // Tier 2a: ~0.093 mm cubic micro-kink -> DefectCode::MicroKink (Warn), extent_mm in 0.025..0.25
+    let kink_cubic_doc = make_doc(layers.clone(), vec![closed_square_with_cubic_loop(0.025)]);
+    let kink_cubic_rep = lint_document(&kink_cubic_doc, &LintConfig::default());
+    assert_eq!(kink_cubic_rep.verdict_report.verdict, Verdict::Warn);
+    assert_eq!(kink_cubic_rep.stats.micro_kink_count, 1);
+    assert_eq!(kink_cubic_rep.stats.self_intersection_count, 0);
+    let kc = kink_cubic_rep
+        .findings
+        .iter()
+        .find(|f| f.code == DefectCode::MicroKink)
+        .expect("MicroKink finding expected for ~0.093 mm cubic loop");
+    assert_eq!(kc.severity, Severity::Warn);
+    let kc_ext = kc.extent_mm.expect("MicroKink must populate extent_mm");
+    assert!((0.025..0.25).contains(&kc_ext), "got extent_mm={kc_ext}");
+
+    // Tier 2b: ~0.067 mm pairwise bowtie micro-kink on closed 50x50 square -> MicroKink (Warn)
+    let bowtie_small = make_contour(
+        2,
+        0,
+        vec![
+            Segment::Line {
+                start: Pt::new(0.0, 0.0),
+                end: Pt::new(20.0, 0.0),
+            },
+            Segment::Line {
+                start: Pt::new(20.0, 0.0),
+                end: Pt::new(20.10, 0.08),
+            },
+            Segment::Line {
+                start: Pt::new(20.10, 0.08),
+                end: Pt::new(20.04, 0.08),
+            },
+            Segment::Line {
+                start: Pt::new(20.04, 0.08),
+                end: Pt::new(20.10, 0.0),
+            },
+            Segment::Line {
+                start: Pt::new(20.10, 0.0),
+                end: Pt::new(50.0, 0.0),
+            },
+            Segment::Line {
+                start: Pt::new(50.0, 0.0),
+                end: Pt::new(50.0, 50.0),
+            },
+            Segment::Line {
+                start: Pt::new(50.0, 50.0),
+                end: Pt::new(0.0, 50.0),
+            },
+            Segment::Line {
+                start: Pt::new(0.0, 50.0),
+                end: Pt::new(0.0, 0.0),
+            },
+        ],
+        true,
+    );
+    let kink_pair_doc = make_doc(layers.clone(), vec![bowtie_small]);
+    let kink_pair_rep = lint_document(&kink_pair_doc, &LintConfig::default());
+    assert_eq!(kink_pair_rep.verdict_report.verdict, Verdict::Warn);
+    assert_eq!(kink_pair_rep.stats.micro_kink_count, 1);
+    assert_eq!(kink_pair_rep.stats.self_intersection_count, 0);
+    let kp = kink_pair_rep
+        .findings
+        .iter()
+        .find(|f| f.code == DefectCode::MicroKink)
+        .expect("MicroKink expected for ~0.067 mm pairwise loop");
+    assert_eq!(kp.severity, Severity::Warn);
+    let kp_ext = kp.extent_mm.expect("pairwise MicroKink must populate extent_mm");
+    assert!((0.025..0.25).contains(&kp_ext), "got extent_mm={kp_ext}");
+
+    // Tier 3: >= 0.25 mm self-loop (~0.746 mm cubic loop) -> SelfIntersection (Fail)
+    let large_doc = make_doc(layers, vec![closed_square_with_cubic_loop(0.2)]);
+    let large_rep = lint_document(&large_doc, &LintConfig::default());
+    assert_eq!(large_rep.verdict_report.verdict, Verdict::Fail);
+    assert_eq!(large_rep.stats.self_intersection_count, 1);
+    assert_eq!(large_rep.stats.micro_kink_count, 0);
+    let lg = large_rep
+        .findings
+        .iter()
+        .find(|f| f.code == DefectCode::SelfIntersection)
+        .expect("SelfIntersection expected for >= 0.25 mm loop");
+    assert_eq!(lg.severity, Severity::Fail);
+    assert!(lg.extent_mm.is_some_and(|e| e >= 0.25));
+}
+
+#[test]
+fn score_layer_single_line_t_junctions_are_excluded_while_true_crossings_fail() {
+    let score_layer = LayerMeta {
+        index: 0,
+        code: "C00".to_string(),
+        name: "Score Text".to_string(),
+        hex_color: "#0000FF".to_string(),
+        operation: OperationKind::Score,
+        do_output: true,
+        is_tool_layer: false,
+        hidden: false,
+        kerf_mm: None,
+    };
+
+    // Single-line letter 'R': vertical stem + loop returning to stem midpoint + diagonal leg T-junction
+    let r_glyph = make_contour(
+        1,
+        0,
+        vec![
+            Segment::Line {
+                start: Pt::new(0.0, 0.0),
+                end: Pt::new(0.0, 18.0),
+            },
+            Segment::Line {
+                start: Pt::new(0.0, 18.0),
+                end: Pt::new(10.0, 18.0),
+            },
+            Segment::Line {
+                start: Pt::new(10.0, 18.0),
+                end: Pt::new(10.0, 9.0),
+            },
+            Segment::Line {
+                start: Pt::new(10.0, 9.0),
+                end: Pt::new(0.0, 9.0),
+            },
+        ],
+        false,
+    );
+    let r_leg = make_contour(
+        2,
+        0,
+        vec![Segment::Line {
+            start: Pt::new(5.0, 9.0),
+            end: Pt::new(11.0, 0.0),
+        }],
+        false,
+    );
+
+    let score_doc = make_doc(vec![score_layer.clone()], vec![r_glyph, r_leg]);
+    let score_rep = lint_document(&score_doc, &LintConfig::default());
+    assert_eq!(score_rep.stats.self_intersection_count, 0);
+    assert_eq!(score_rep.stats.crossing_segments_count, 0);
+    assert_eq!(score_rep.stats.micro_kink_count, 0);
+
+    // True cross-through X on a Score layer MUST still fail.
+    let x_doc = make_doc(
+        vec![score_layer],
+        vec![
+            make_contour(
+                10,
+                0,
+                vec![Segment::Line {
+                    start: Pt::new(0.0, 0.0),
+                    end: Pt::new(10.0, 10.0),
+                }],
+                false,
+            ),
+            make_contour(
+                11,
+                0,
+                vec![Segment::Line {
+                    start: Pt::new(0.0, 10.0),
+                    end: Pt::new(10.0, 0.0),
+                }],
+                false,
+            ),
+        ],
+    );
+    let x_rep = lint_document(&x_doc, &LintConfig::default());
+    assert_eq!(x_rep.verdict_report.verdict, Verdict::Fail);
+    assert_eq!(x_rep.stats.crossing_segments_count, 1);
+
+    // T-junction on a Cut layer MUST still fail as CrossingSegments.
+    let cut_t_doc = make_doc(
+        vec![make_layer(0, "C00", true, false)],
+        vec![
+            make_contour(
+                20,
+                0,
+                vec![Segment::Line {
+                    start: Pt::new(0.0, 0.0),
+                    end: Pt::new(0.0, 20.0),
+                }],
+                false,
+            ),
+            make_contour(
+                21,
+                0,
+                vec![Segment::Line {
+                    start: Pt::new(0.0, 10.0),
+                    end: Pt::new(15.0, 10.0),
+                }],
+                false,
+            ),
+        ],
+    );
+    let cut_t_rep = lint_document(&cut_t_doc, &LintConfig::default());
+    assert_eq!(cut_t_rep.verdict_report.verdict, Verdict::Fail);
+    assert_eq!(cut_t_rep.stats.crossing_segments_count, 1);
+}
+
+#[test]
+fn spatial_pin_deduplication_collapses_coincident_hits_within_tolerance() {
+    // Three lines crossing within 0.02 mm of (10, 10) generate 3 raw pairwise CrossingSegments
+    // hits; 0.05 mm pin deduplication collapses them into a single finding.
+    let doc = make_doc(
+        vec![make_layer(0, "C00", true, false)],
+        vec![
+            make_contour(
+                1,
+                0,
+                vec![Segment::Line {
+                    start: Pt::new(0.0, 0.0),
+                    end: Pt::new(20.0, 20.0),
+                }],
+                false,
+            ),
+            make_contour(
+                2,
+                0,
+                vec![Segment::Line {
+                    start: Pt::new(0.0, 20.0),
+                    end: Pt::new(20.0, 0.0),
+                }],
+                false,
+            ),
+            make_contour(
+                3,
+                0,
+                vec![Segment::Line {
+                    start: Pt::new(10.01, 0.0),
+                    end: Pt::new(10.01, 20.0),
+                }],
+                false,
+            ),
+        ],
+    );
+
+    let rep = lint_document(&doc, &LintConfig::default());
+    assert_eq!(rep.verdict_report.verdict, Verdict::Fail);
+    assert_eq!(
+        rep.stats.crossing_segments_count, 1,
+        "coincident crossings within 0.05 mm must collapse to 1 pin"
+    );
+    let hit = rep
+        .findings
+        .iter()
+        .find(|f| f.code == DefectCode::CrossingSegments)
+        .expect("single deduplicated CrossingSegments expected");
+    assert_pin_near(hit.pin, Pt::new(10.0, 10.0), 0.03, "deduplicated crossing pin");
 }

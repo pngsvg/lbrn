@@ -102,6 +102,8 @@ pub struct PreflightFinding {
     pub pin: Option<[f64; 2]>,
     pub entity_id: Option<u32>,
     pub layer_index: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extent_mm: Option<f64>,
 }
 
 /// Unsupported entity or modifier blocker that prevented `PASS`.
@@ -234,6 +236,7 @@ fn defect_code_label(code: DefectCode) -> &'static str {
     match code {
         DefectCode::OpenContour => "OpenContour",
         DefectCode::MicroGap => "MicroGap",
+        DefectCode::MicroKink => "MicroKink",
         DefectCode::TinyStrayContour => "TinyStrayContour",
         DefectCode::SelfIntersection => "SelfIntersection",
         DefectCode::CrossingSegments => "CrossingSegments",
@@ -638,6 +641,7 @@ pub fn run_preflight(filename: &str, bytes: &[u8]) -> Result<PreflightOutput, St
             pin: f.pin.filter(|p| p.is_finite()).map(|p| [p.x, p.y]),
             entity_id: f.entity_id,
             layer_index: f.layer_index,
+            extent_mm: f.extent_mm.filter(|v| v.is_finite()),
         })
         .collect();
 

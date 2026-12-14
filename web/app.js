@@ -11,9 +11,11 @@ const FLAG_IS_BITMAP = 1 << 1;
 const FLAG_DO_OUTPUT_FALSE = 1 << 2;
 
 const IMPLICIT_TOOLTIP = "Implicit default (not saved in LightBurn file)";
+const MAX_ZOOM_SCALE = 10000;
 
 const DEFECT_LABELS = {
   MicroGap: "Micro-Gap",
+  MicroKink: "Micro-Kink (Minor)",
   DuplicateOverlap: "Duplicate Cut Line",
   PartialOverlap: "Overlapping Cut Line",
   SelfIntersection: "Self-Intersecting Loop",
@@ -284,11 +286,19 @@ function focusCameraOnPin(pin) {
   const [wx, wy] = pin.coord;
   if (!Number.isFinite(wx) || !Number.isFinite(wy)) return;
 
-  // Choose tight detail window: ~1 mm view width for micro-gaps so 0.002 mm gaps are unmistakable,
-  // ~10 mm view width for standard crossings/overlaps/warnings.
-  const targetWindowMm = pin.code === "MicroGap" ? 1.0 : 10.0;
+  // Auto-frame view window from measured defect extent_mm when available:
+  // clamp(extent_mm * 8.0, 0.4, 15.0) mm; fallback to 1.0 mm for MicroGap, 10.0 mm otherwise.
+  let targetWindowMm;
+  if (Number.isFinite(pin.extentMm) && pin.extentMm > 0) {
+    targetWindowMm = Math.min(15.0, Math.max(0.4, pin.extentMm * 8.0));
+  } else {
+    targetWindowMm = pin.code === "MicroGap" ? 1.0 : 10.0;
+  }
   const minViewportDim = Math.max(120, Math.min(state.cssWidth, state.cssHeight));
-  const targetScale = Math.min(5000, Math.max(state.baseScale * 1.5, minViewportDim / targetWindowMm));
+  const targetScale = Math.min(
+    MAX_ZOOM_SCALE,
+    Math.max(state.baseScale * 1.5, minViewportDim / targetWindowMm)
+  );
   const targetPanX = state.cssWidth / 2 - wx * targetScale;
   const targetPanY = state.cssHeight / 2 - wy * ySign() * targetScale;
 
@@ -335,7 +345,7 @@ function scheduleRender() {
 function chooseGridStep(scale) {
   const targetPx = 28;
   const rawStep = targetPx / scale;
-  const steps = [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
+  const steps = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
   for (const step of steps) {
     if (step >= rawStep) return step;
   }
@@ -410,6 +420,36 @@ function drawGrid() {
   }
 }
 
+function clipLineToBox(x0, y0, x1, y1, minX, minY, maxX, maxY) {
+  let t0 = 0;
+  let t1 = 1;
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const checks = [
+    [-dx, x0 - minX],
+    [dx, maxX - x0],
+    [-dy, y0 - minY],
+    [dy, maxY - y0],
+  ];
+  for (let i = 0; i < 4; i += 1) {
+    const p = checks[i][0];
+    const q = checks[i][1];
+    if (p === 0) {
+      if (q < 0) return null;
+    } else {
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return null;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return null;
+        if (r < t1) t1 = r;
+      }
+    }
+  }
+  return [x0 + t0 * dx, y0 + t0 * dy, x0 + t1 * dx, y0 + t1 * dy];
+}
+
 function drawSceneGeometry() {
   const coords = state.coords;
   const ops = state.ops;
@@ -432,6 +472,14 @@ function drawSceneGeometry() {
   const entityCount = spans.length / 6;
   const hairline = 1.35 / state.scale;
   const dashPattern = [6 / state.scale, 4 / state.scale];
+  // At deep zoom (> 40 px/mm), cull/clip individual segments to the viewport so huge enclosing
+  // frames (e.g. dashed tool boundaries) never force Canvas2D to rasterize 100k+ off-screen dashes.
+  const deepZoomClip = state.scale > 40;
+  const clipPad = deepZoomClip ? 16 / state.scale : 0;
+  const cMinX = viewMinX - clipPad;
+  const cMaxX = viewMaxX + clipPad;
+  const cMinY = viewMinY - clipPad;
+  const cMaxY = viewMaxY + clipPad;
 
   ctx.save();
   ctx.setTransform(
@@ -488,26 +536,89 @@ function drawSceneGeometry() {
     }
 
     const opEnd = opStart + opLen;
-    for (let o = opStart; o < opEnd; o += 1) {
-      const op = ops[o];
-      if (op === OP_MOVE_TO) {
-        ctx.moveTo(coords[cIdx], coords[cIdx + 1]);
-        cIdx += 2;
-      } else if (op === OP_LINE_TO) {
-        ctx.lineTo(coords[cIdx], coords[cIdx + 1]);
-        cIdx += 2;
-      } else if (op === OP_CUBIC_TO) {
-        ctx.bezierCurveTo(
-          coords[cIdx],
-          coords[cIdx + 1],
-          coords[cIdx + 2],
-          coords[cIdx + 3],
-          coords[cIdx + 4],
-          coords[cIdx + 5]
-        );
-        cIdx += 6;
-      } else if (op === OP_CLOSE_PATH) {
-        ctx.closePath();
+    if (!deepZoomClip) {
+      for (let o = opStart; o < opEnd; o += 1) {
+        const op = ops[o];
+        if (op === OP_MOVE_TO) {
+          ctx.moveTo(coords[cIdx], coords[cIdx + 1]);
+          cIdx += 2;
+        } else if (op === OP_LINE_TO) {
+          ctx.lineTo(coords[cIdx], coords[cIdx + 1]);
+          cIdx += 2;
+        } else if (op === OP_CUBIC_TO) {
+          ctx.bezierCurveTo(
+            coords[cIdx],
+            coords[cIdx + 1],
+            coords[cIdx + 2],
+            coords[cIdx + 3],
+            coords[cIdx + 4],
+            coords[cIdx + 5]
+          );
+          cIdx += 6;
+        } else if (op === OP_CLOSE_PATH) {
+          ctx.closePath();
+        }
+      }
+    } else {
+      let curX = 0;
+      let curY = 0;
+      let subStartX = 0;
+      let subStartY = 0;
+      let hasPen = false;
+      let penX = NaN;
+      let penY = NaN;
+
+      for (let o = opStart; o < opEnd; o += 1) {
+        const op = ops[o];
+        if (op === OP_MOVE_TO) {
+          curX = coords[cIdx];
+          curY = coords[cIdx + 1];
+          subStartX = curX;
+          subStartY = curY;
+          hasPen = true;
+          cIdx += 2;
+        } else if (op === OP_LINE_TO || op === OP_CLOSE_PATH) {
+          const nx = op === OP_LINE_TO ? coords[cIdx] : subStartX;
+          const ny = op === OP_LINE_TO ? coords[cIdx + 1] : subStartY;
+          if (op === OP_LINE_TO) cIdx += 2;
+          if (hasPen) {
+            const clipped = clipLineToBox(curX, curY, nx, ny, cMinX, cMinY, cMaxX, cMaxY);
+            if (clipped !== null) {
+              if (penX !== clipped[0] || penY !== clipped[1]) {
+                ctx.moveTo(clipped[0], clipped[1]);
+              }
+              ctx.lineTo(clipped[2], clipped[3]);
+              penX = clipped[2];
+              penY = clipped[3];
+            }
+          }
+          curX = nx;
+          curY = ny;
+        } else if (op === OP_CUBIC_TO) {
+          const x1 = coords[cIdx];
+          const y1 = coords[cIdx + 1];
+          const x2 = coords[cIdx + 2];
+          const y2 = coords[cIdx + 3];
+          const x3 = coords[cIdx + 4];
+          const y3 = coords[cIdx + 5];
+          cIdx += 6;
+          if (hasPen) {
+            const minX = Math.min(curX, x1, x2, x3);
+            const maxX = Math.max(curX, x1, x2, x3);
+            const minY = Math.min(curY, y1, y2, y3);
+            const maxY = Math.max(curY, y1, y2, y3);
+            if (!(maxX < cMinX || minX > cMaxX || maxY < cMinY || minY > cMaxY)) {
+              if (penX !== curX || penY !== curY) {
+                ctx.moveTo(curX, curY);
+              }
+              ctx.bezierCurveTo(x1, y1, x2, y2, x3, y3);
+              penX = x3;
+              penY = y3;
+            }
+          }
+          curX = x3;
+          curY = y3;
+        }
       }
     }
 
@@ -906,6 +1017,7 @@ function renderDiagnostics() {
         kind: isFail ? "fail" : "warn",
         code: f.code,
         coord,
+        extentMm: Number.isFinite(f.extent_mm) ? f.extent_mm : null,
         label: humanDefectLabel(f.code),
       });
     }
@@ -1701,7 +1813,7 @@ canvas.addEventListener("pointermove", (e) => {
   const sx = e.clientX - rect.left;
   const sy = e.clientY - rect.top;
   const world = screenToWorld(sx, sy);
-  const decimals = state.scale >= 20 ? 3 : 1;
+  const decimals = state.scale >= 200 ? 4 : state.scale >= 20 ? 3 : 1;
   ui.statusCursor.textContent = `X ${world.x.toFixed(decimals)} mm · Y ${world.y.toFixed(decimals)} mm`;
 
   if (!state.isPanning) {
@@ -1755,7 +1867,7 @@ canvas.addEventListener(
     const before = screenToWorld(sx, sy);
 
     const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-    const nextScale = Math.min(5000, Math.max(0.05, state.scale * factor));
+    const nextScale = Math.min(MAX_ZOOM_SCALE, Math.max(0.05, state.scale * factor));
     state.userMovedCamera = true;
     state.scale = nextScale;
     state.panX = sx - before.x * state.scale;

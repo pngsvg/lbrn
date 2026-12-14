@@ -148,10 +148,42 @@ fn dxf_micro_gap_fails_with_exact_pin_and_serializes_cleanly() {
     assert!(pin[0].abs() <= 0.005);
     assert!((pin[1] - 0.001).abs() <= 0.005);
 
+    assert!(mg.extent_mm.is_some_and(|e| (e - 0.002).abs() <= 0.0005));
+
     let json = serde_json::to_string(&out.meta)
         .expect("PreflightMetadata with MicroGap must serialize cleanly");
     let parsed: serde_json::Value =
         serde_json::from_str(&json).expect("serialized JSON must be valid");
     assert_eq!(parsed["verdict"], "FAIL");
     assert_eq!(parsed["findings"][0]["code"], "MicroGap");
+    assert!(parsed["findings"][0]["extent_mm"].as_f64().is_some());
+}
+
+#[test]
+fn svg_cubic_micro_kink_warns_with_extent_mm() {
+    // 50x50 mm closed contour with a ~0.093 mm cubic self-loop along its bottom edge.
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="60mm" viewBox="0 0 60 60">
+  <path d="M 5 5 L 25 5 C 25.375 5.25 24.875 5.25 25.25 5 L 55 5 L 55 55 L 5 55 Z" fill="none" stroke="#FF0000" stroke-width="0.2"/>
+</svg>"##;
+
+    let out = run_preflight("kink.svg", svg).expect("SVG with micro-kink should preflight");
+    assert_eq!(out.meta.format, "svg");
+    assert_eq!(out.meta.units, "mm");
+    assert_eq!(out.meta.verdict, "WARN");
+    assert_eq!(out.meta.verdict_counts.fail, 0);
+    assert_eq!(out.meta.verdict_counts.warn, 1);
+
+    let mk = out
+        .meta
+        .findings
+        .iter()
+        .find(|f| f.code == "MicroKink")
+        .expect("MicroKink finding expected");
+    assert_eq!(mk.severity, "Warn");
+    assert!(mk.extent_mm.is_some_and(|e| (0.025..0.25).contains(&e)));
+
+    let json = serde_json::to_string(&out.meta).expect("MicroKink metadata must serialize");
+    let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+    assert_eq!(parsed["verdict"], "WARN");
+    assert_eq!(parsed["findings"][0]["code"], "MicroKink");
 }

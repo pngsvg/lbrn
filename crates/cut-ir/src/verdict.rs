@@ -16,6 +16,7 @@ pub enum Severity {
 pub enum DefectCode {
     OpenContour,
     MicroGap,
+    MicroKink,
     TinyStrayContour,
     SelfIntersection,
     CrossingSegments,
@@ -33,7 +34,7 @@ pub enum DefectCode {
     Other,
 }
 
-/// Actionable inspection finding tied to an optional world-space pin, entity, and layer.
+/// Actionable inspection finding tied to an optional world-space pin, entity, layer, and measured size.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Finding {
@@ -43,6 +44,8 @@ pub struct Finding {
     pub pin: Option<Pt>,
     pub entity_id: Option<u32>,
     pub layer_index: Option<u16>,
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub extent_mm: Option<f64>,
 }
 
 /// Unforgeable proof token witnessing that a `CutDocument` satisfied every `Verdict::Pass`

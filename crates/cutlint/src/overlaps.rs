@@ -50,6 +50,7 @@ pub(crate) fn check_overlaps(
                     pin: Some(hit.pin),
                     entity_id: Some(a.entity_id),
                     layer_index: Some(a.layer_index),
+                    extent_mm: Some(hit.overlap_len_mm),
                 });
             }
         }

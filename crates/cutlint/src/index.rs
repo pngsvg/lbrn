@@ -11,6 +11,7 @@ const CHORD_ZERO_EPS: f64 = 1e-12;
 pub(crate) struct SegmentRef {
     pub id: usize,
     pub contour_idx: usize,
+    pub seg_idx_in_contour: usize,
     pub entity_id: u32,
     pub layer_index: u16,
     pub segment: Segment,
@@ -121,6 +122,53 @@ impl ArcCircle {
             self.center.x + self.radius * angle.cos(),
             self.center.y + self.radius * angle.sin(),
         )
+    }
+
+    /// Returns the normalized parameter `t in [0.0, 1.0]` corresponding to `angle` along this arc.
+    pub fn param_for_angle(&self, angle: f64) -> f64 {
+        let abs_sweep = self.sweep.abs();
+        if abs_sweep <= 1e-12 {
+            return 0.0;
+        }
+        let mut delta = if self.sweep > 0.0 {
+            (angle - self.start_angle).rem_euclid(TAU)
+        } else {
+            (self.start_angle - angle).rem_euclid(TAU)
+        };
+        if delta > abs_sweep && (TAU - delta) < (delta - abs_sweep) {
+            delta = 0.0;
+        }
+        (delta / abs_sweep).clamp(0.0, 1.0)
+    }
+
+    /// Computes the exact tight bounding box for the sub-arc spanning normalized parameters `[t0, t1]`.
+    pub fn sub_bbox(&self, t0: f64, t1: f64) -> BBox {
+        let lo = t0.min(t1).clamp(0.0, 1.0);
+        let hi = t0.max(t1).clamp(0.0, 1.0);
+        let sub_start = self.start_angle + lo * self.sweep;
+        let sub_sweep = (hi - lo) * self.sweep;
+        let sub_arc = Self {
+            center: self.center,
+            radius: self.radius,
+            start_angle: sub_start,
+            sweep: sub_sweep,
+        };
+        let mut bbox = BBox::from_points(
+            sub_arc.point_at_angle(sub_start),
+            sub_arc.point_at_angle(sub_start + sub_sweep),
+        );
+        const CARDINALS: [f64; 4] = [
+            0.0,
+            std::f64::consts::FRAC_PI_2,
+            std::f64::consts::PI,
+            -std::f64::consts::FRAC_PI_2,
+        ];
+        for card in CARDINALS {
+            if sub_arc.contains_angle(card, 0.0) {
+                bbox.expand_point(sub_arc.point_at_angle(card));
+            }
+        }
+        bbox
     }
 
     /// Converts this arc's covered angular set into 1 or 2 non-wrapping CCW intervals in `[0, TAU]`.

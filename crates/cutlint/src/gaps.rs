@@ -48,7 +48,7 @@ pub(crate) fn check_gaps_and_collect_segments(
         let mut total_len = 0.0_f64;
         let mut non_zero_count = 0usize;
 
-        for seg in &contour.segments {
+        for (seg_idx_in_contour, seg) in contour.segments.iter().enumerate() {
             if !is_finite_segment(seg) {
                 continue;
             }
@@ -63,6 +63,7 @@ pub(crate) fn check_gaps_and_collect_segments(
                     pin: Some(seg.start()),
                     entity_id: Some(contour.provenance.entity_id),
                     layer_index: Some(contour.layer_index),
+                    extent_mm: None,
                 });
                 continue;
             }
@@ -84,6 +85,7 @@ pub(crate) fn check_gaps_and_collect_segments(
             seg_refs.push(SegmentRef {
                 id,
                 contour_idx,
+                seg_idx_in_contour,
                 entity_id: contour.provenance.entity_id,
                 layer_index: contour.layer_index,
                 segment: *seg,
@@ -276,6 +278,7 @@ fn detect_micro_gaps_and_open_ends(
             pin: Some(pin),
             entity_id: Some(ep_a.entity_id),
             layer_index: Some(ep_a.layer_index),
+            extent_mm: Some(dist),
         });
     }
 
@@ -293,6 +296,7 @@ fn detect_micro_gaps_and_open_ends(
             pin: Some(ep.point),
             entity_id: Some(ep.entity_id),
             layer_index: Some(ep.layer_index),
+            extent_mm: None,
         });
     }
 }
@@ -331,6 +335,7 @@ fn detect_tiny_stray_contours(
                 pin: Some(bbox.center()),
                 entity_id: Some(info.entity_id),
                 layer_index: Some(info.layer_index),
+                extent_mm: Some(diag),
             });
         }
     }

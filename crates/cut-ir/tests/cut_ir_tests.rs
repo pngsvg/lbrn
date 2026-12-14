@@ -111,6 +111,7 @@ fn verdict_invariants_enforce_strict_precedence() {
         pin: Some(Pt::new(10.0, 10.0)),
         entity_id: Some(1),
         layer_index: Some(0),
+        extent_mm: Some(2.5),
     };
     let report_fail = evaluate_verdict(&with_unsupported, &[fail_finding]);
     assert_eq!(report_fail.verdict, Verdict::Fail);
@@ -124,6 +125,7 @@ fn verdict_invariants_enforce_strict_precedence() {
         pin: Some(Pt::new(5.0, 0.0)),
         entity_id: Some(1),
         layer_index: Some(0),
+        extent_mm: Some(0.03),
     };
     let report_warn = evaluate_verdict(&clean, &[warn_finding]);
     assert_eq!(report_warn.verdict, Verdict::Warn);
