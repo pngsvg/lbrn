@@ -1,0 +1,19 @@
+[package]
+name = "cutlint"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "R-tree indexed O(N log N) geometric preflight linter operating directly on exact cut-ir curves"
+
+[features]
+default = []
+serde = ["dep:serde", "cut-ir/serde"]
+
+[dependencies]
+cut-ir = { path = "../cut-ir" }
+kurbo = "0.13.1"
+rstar = "0.14.0"
+serde = { version = "1.0.230", features = ["derive"], optional = true }
+
+[dev-dependencies]
+lbrn = { path = "../lbrn" }

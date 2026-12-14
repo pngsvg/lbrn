@@ -15,8 +15,12 @@ pub enum Severity {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum DefectCode {
     OpenContour,
+    MicroGap,
+    TinyStrayContour,
     SelfIntersection,
+    CrossingSegments,
     DuplicateOverlap,
+    PartialOverlap,
     ZeroLengthSegment,
     MicroSegment,
     NarrowBridge,
