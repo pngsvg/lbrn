@@ -7,6 +7,9 @@ pub mod verdict;
 #[cfg(feature = "lbrn")]
 pub mod from_lbrn;
 
+#[cfg(feature = "svg")]
+pub mod svg;
+
 #[cfg(feature = "lbrn")]
 pub use from_lbrn::from_lbrn_document;
 pub use geom::{BBox, Contour, ContourState, Pt, Segment, Winding};
@@ -14,6 +17,8 @@ pub use model::{
     CutDocument, DocumentMetrics, IngestWarning, LayerMeta, OperationKind, SourceFormat,
     SourceProvenance, Units, UnsupportedEntity,
 };
+#[cfg(feature = "svg")]
+pub use svg::{from_svg_bytes, SvgError, SvgParseLimits, SvgRawAudit};
 pub use verdict::{
     evaluate_verdict, DefectCode, Finding, PassProof, Severity, Verdict, VerdictReport,
 };

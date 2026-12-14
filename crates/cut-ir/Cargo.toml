@@ -6,11 +6,15 @@ publish = false
 description = "Canonical 2D CAM intermediate representation, exact curve primitives, and type-enforced verdict invariants"
 
 [features]
-default = ["lbrn"]
+default = ["lbrn", "svg"]
 lbrn = ["dep:lbrn"]
+svg = ["dep:roxmltree", "dep:svgtypes", "dep:usvg"]
 serde = ["dep:serde"]
 
 [dependencies]
 kurbo = "0.13.1"
 lbrn = { path = "../lbrn", optional = true }
+roxmltree = { version = "0.21.2", optional = true }
 serde = { version = "1.0.230", features = ["derive"], optional = true }
+svgtypes = { version = "0.16.2", optional = true }
+usvg = { version = "0.51.0", default-features = false, optional = true }
