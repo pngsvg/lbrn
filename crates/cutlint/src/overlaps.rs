@@ -187,9 +187,7 @@ fn overlap_arc_arc(
     let Some(arc_a) = ArcCircle::from_bulge(a0, a1, ab) else {
         return overlap_line_line(a0, a1, b0, b1, cfg);
     };
-    let Some(arc_b) = ArcCircle::from_bulge(b0, b1, bb) else {
-        return None;
-    };
+    let arc_b = ArcCircle::from_bulge(b0, b1, bb)?;
 
     let tol = cfg.overlap_tol_mm.max(0.0);
     if arc_a.center.distance_to(arc_b.center) > tol
