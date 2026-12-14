@@ -340,20 +340,20 @@ fn render_pack_spans_aabbs_and_metadata_invariants() {
 }
 
 #[test]
-#[ignore = "awaiting real LightBurn parity fixture"]
 fn parity_gate_fixture_02_bezier_handle_polarity() {
-    // Fixture 02 verifies whether LightBurn stores outgoing/incoming Bezier handles
-    // as (v_start.c1, v_end.c0) or the inverse polarity across open & closed paths.
+    // Empirically verified against real LightBurn `.lbrn2` files:
+    // `B 0 1` uses `v0.c0` as the outgoing handle from `v0` and `v1.c1` as the incoming handle
+    // into `v1`, falling back to `(v0.pos, v1.pos)` when retracted (`c0x1`/`c1x1` -> `None`).
     let v_start = Vertex {
         pos: Point2 { x: 0.0, y: 0.0 },
-        c0: Some(Point2 { x: -5.0, y: 0.0 }),
-        c1: Some(Point2 { x: 10.0, y: 20.0 }),
+        c0: Some(Point2 { x: 10.0, y: 20.0 }),
+        c1: Some(Point2 { x: -5.0, y: 0.0 }),
         smooth: true,
     };
     let v_end = Vertex {
         pos: Point2 { x: 40.0, y: 0.0 },
-        c0: Some(Point2 { x: 30.0, y: 20.0 }),
-        c1: Some(Point2 { x: 50.0, y: 0.0 }),
+        c0: Some(Point2 { x: 50.0, y: 0.0 }),
+        c1: Some(Point2 { x: 30.0, y: 20.0 }),
         smooth: true,
     };
 
@@ -362,13 +362,57 @@ fn parity_gate_fixture_02_bezier_handle_polarity() {
     assert_approx(c1.y, 20.0, 1e-6, "c1.y");
     assert_approx(c2.x, 30.0, 1e-6, "c2.x");
     assert_approx(c2.y, 20.0, 1e-6, "c2.y");
+
+    // End-to-end `.lbrn2` test: explicit handles use (v0.c0, v1.c1) and retracted
+    // `c0x1`/`c1x1` sentinels produce `None` and fall back to `(v0.pos, v1.pos)`.
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<LightBurnProject AppVersion="1.6.00" FormatVersion="1">
+  <Shape Type="Path" CutIndex="0">
+    <XForm>1 0 0 1 0 0</XForm>
+    <VertList>V0 0c0x10c0y20c1x-5c1y0V40 0c0x50c0y0c1x30c1y20</VertList>
+    <PrimList>B0 1</PrimList>
+  </Shape>
+  <Shape Type="Path" CutIndex="0">
+    <XForm>1 0 0 1 0 0</XForm>
+    <VertList>V0 0c0x1c1x1V40 0c0x1c1x1</VertList>
+    <PrimList>B0 1</PrimList>
+  </Shape>
+</LightBurnProject>"#;
+
+    let doc = parse_lbrn(xml.as_bytes(), &ParseLimits::default()).expect("parse should succeed");
+    let eval = evaluate_document(&doc);
+    assert_eq!(eval.entities.len(), 2);
+
+    match eval.entities[0].cmds[1] {
+        PathCmd::CubicTo { c1, c2, end } => {
+            assert_approx(c1.x, 10.0, 1e-6, "explicit B0 1 c1.x");
+            assert_approx(c1.y, 20.0, 1e-6, "explicit B0 1 c1.y");
+            assert_approx(c2.x, 30.0, 1e-6, "explicit B0 1 c2.x");
+            assert_approx(c2.y, 20.0, 1e-6, "explicit B0 1 c2.y");
+            assert_approx(end.x, 40.0, 1e-6, "explicit B0 1 end.x");
+            assert_approx(end.y, 0.0, 1e-6, "explicit B0 1 end.y");
+        }
+        other => panic!("expected CubicTo, got {other:?}"),
+    }
+
+    match eval.entities[1].cmds[1] {
+        PathCmd::CubicTo { c1, c2, end } => {
+            assert_approx(c1.x, 0.0, 1e-6, "retracted B0 1 c1.x fallback");
+            assert_approx(c1.y, 0.0, 1e-6, "retracted B0 1 c1.y fallback");
+            assert_approx(c2.x, 40.0, 1e-6, "retracted B0 1 c2.x fallback");
+            assert_approx(c2.y, 0.0, 1e-6, "retracted B0 1 c2.y fallback");
+            assert_approx(end.x, 40.0, 1e-6, "retracted B0 1 end.x");
+            assert_approx(end.y, 0.0, 1e-6, "retracted B0 1 end.y");
+        }
+        other => panic!("expected CubicTo, got {other:?}"),
+    }
 }
 
 #[test]
-#[ignore = "awaiting real LightBurn parity fixture"]
 fn parity_gate_fixture_06_backup_path_xform_inheritance() {
-    // Fixture 06 verifies whether <BackupPath> transforms compose onto parent_group directly
-    // (XForm::compose(parent_group, backup_xform)) or also inherit the <Text> shape's own <XForm>.
+    // Empirically verified on `pocket maze hexagon.lbrn2` rotated `START` text:
+    // <BackupPath> transforms compose onto parent_group directly via
+    // XForm::compose(parent_group, backup_xform) without double-applying text_xform.
     let parent_group = XForm {
         m11: 1.0,
         m12: 0.0,

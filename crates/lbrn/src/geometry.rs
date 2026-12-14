@@ -136,15 +136,15 @@ pub struct EvaluatedDocument {
     pub warnings: Vec<EvalWarning>,
 }
 
-/// Fixture-gated helper: resolves the two cubic Bézier control handles `(c1, c2)`
-/// for a segment from `v_start` to `v_end`.
+/// Resolves the two cubic Bézier control handles `(c1, c2)` for a segment from `v_start` to `v_end`.
 ///
-/// Default hypothesis: outgoing handle from `v_start.c1` (falling back to `v_start.pos`)
-/// and incoming handle from `v_end.c0` (falling back to `v_end.pos`).
+/// Empirically verified against LightBurn `.lbrn2` files:
+/// `c0` is the outgoing handle from `v_start` (falling back to `v_start.pos`),
+/// and `c1` is the incoming handle into `v_end` (falling back to `v_end.pos`).
 pub fn resolve_cubic_handles(v_start: &Vertex, v_end: &Vertex) -> (Point2, Point2) {
     (
-        v_start.c1.unwrap_or(v_start.pos),
-        v_end.c0.unwrap_or(v_end.pos),
+        v_start.c0.unwrap_or(v_start.pos),
+        v_end.c1.unwrap_or(v_end.pos),
     )
 }
 
