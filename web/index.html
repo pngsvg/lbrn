@@ -5,1069 +5,727 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;"
+      content="default-src 'self'; script-src 'self' 'sha256-vDdYZKtzwpnMdBMbhiFytdnr68pzNEqsczqp1uh7UfA=' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data: blob:;"
     />
-    <title>LBRN CAM — 2D Laser Preflight &amp; Geometry Inspector</title>
+    <title>Laser File Checker and Viewer for LightBurn (.lbrn2), SVG, and DXF</title>
     <meta
       name="description"
-      content="Local WebAssembly and 60 FPS Canvas 2D laser preflight inspector for LightBurn (.lbrn/.lbrn2), SVG, and DXF files with exact defect pins."
+      content="Free browser tool to check and view LightBurn (.lbrn, .lbrn2), SVG, and DXF cut files. Find tiny gaps, double lines, crossing paths, stray dots, and missing sizes right on your computer without uploading files. Save LightBurn files as clean SVG."
     />
-    <style>
-      :root {
-        --bg-canvas: #0c0f14;
-        --bg-surface: #12171f;
-        --bg-elevated: #18202b;
-        --bg-hover: #202a38;
-        --border: #232e3d;
-        --border-strong: #35455c;
-        --text-primary: #edf2f7;
-        --text-secondary: #9aa9be;
-        --text-muted: #6c7d94;
-        --accent: #f59e0b;
-        --accent-hover: #d97706;
-        --accent-ink: #111418;
-        --focus-ring: #38bdf8;
-        --pass: #22c55e;
-        --pass-bg: rgba(34, 197, 94, 0.12);
-        --pass-border: rgba(34, 197, 94, 0.34);
-        --warn: #fbbf24;
-        --warn-bg: rgba(251, 191, 36, 0.11);
-        --warn-border: rgba(251, 191, 36, 0.34);
-        --fail: #f87171;
-        --fail-bg: rgba(248, 113, 113, 0.12);
-        --fail-border: rgba(248, 113, 113, 0.36);
-        --indeterminate: #a78bfa;
-        --indeterminate-bg: rgba(167, 139, 250, 0.13);
-        --indeterminate-border: rgba(167, 139, 250, 0.38);
-        --font-sans: "Plus Jakarta Sans", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-        --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-      }
-
-      *,
-      *::before,
-      *::after {
-        box-sizing: border-box;
-      }
-
-      html,
-      body {
-        margin: 0;
-        padding: 0;
-        height: 100%;
-        background: var(--bg-canvas);
-        color: var(--text-primary);
-        font-family: var(--font-sans);
-        font-size: 13.5px;
-        line-height: 1.45;
-        -webkit-font-smoothing: antialiased;
-      }
-
-      .app-shell {
-        display: grid;
-        grid-template-rows: auto 1fr auto;
-        height: 100vh;
-        min-height: 560px;
-        overflow: hidden;
-      }
-
-      /* Top Workshop Header */
-      .topbar {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 14px;
-        padding: 9px 16px;
-        background: var(--bg-surface);
-        border-bottom: 1px solid var(--border);
-      }
-
-      .brand {
-        font-size: 15px;
-        font-weight: 700;
-        letter-spacing: -0.015em;
-        color: var(--text-primary);
-        white-space: nowrap;
-        flex-shrink: 0;
-      }
-
-      .dropzone {
-        position: relative;
-        flex: 1;
-        min-width: 220px;
-        max-width: 460px;
-        min-height: 36px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        padding: 6px 12px;
-        border: 1px dashed var(--border-strong);
-        border-radius: 6px;
-        background: rgba(255, 255, 255, 0.02);
-        color: var(--text-secondary);
-        font-size: 12.5px;
-        cursor: pointer;
-        transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
-        overflow: hidden;
-      }
-
-      .dropzone:hover,
-      .dropzone.is-dragover {
-        border-color: var(--accent);
-        background: rgba(245, 158, 11, 0.08);
-        color: var(--text-primary);
-      }
-
-      .dropzone:focus-within {
-        outline: 2px solid var(--focus-ring);
-        outline-offset: 2px;
-      }
-
-      .dropzone input[type="file"] {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        overflow: hidden;
-        clip: rect(0 0 0 0);
-        white-space: nowrap;
-      }
-
-      .dropzone-text {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
-      .dropzone-hint {
-        color: var(--text-muted);
-        font-family: var(--font-mono);
-        font-size: 11px;
-        white-space: nowrap;
-        flex-shrink: 0;
-      }
-
-      .topbar-actions {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        flex-shrink: 0;
-      }
-
-      .btn {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        min-height: 36px;
-        padding: 6px 12px;
-        border-radius: 6px;
-        border: 1px solid var(--border-strong);
-        background: var(--bg-elevated);
-        color: var(--text-primary);
-        font-family: var(--font-sans);
-        font-size: 12.5px;
-        font-weight: 500;
-        white-space: nowrap;
-        flex-shrink: 0;
-        cursor: pointer;
-        transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-      }
-
-      .btn:hover:not(:disabled) {
-        background: var(--bg-hover);
-        border-color: #4a5e7a;
-      }
-
-      .btn:disabled {
-        opacity: 0.42;
-        cursor: not-allowed;
-      }
-
-      .btn:focus-visible {
-        outline: 2px solid var(--focus-ring);
-        outline-offset: 2px;
-      }
-
-      .btn-primary {
-        background: var(--accent);
-        border-color: var(--accent);
-        color: var(--accent-ink);
-        font-weight: 600;
-      }
-
-      .btn-primary:hover:not(:disabled) {
-        background: var(--accent-hover);
-        border-color: var(--accent-hover);
-      }
-
-      .btn-compact {
-        min-height: 28px;
-        padding: 3px 9px;
-        font-size: 11.5px;
-        border-radius: 5px;
-      }
-
-      .btn-toggle[aria-pressed="true"] {
-        background: rgba(56, 189, 248, 0.14);
-        border-color: rgba(56, 189, 248, 0.45);
-        color: #7dd3fc;
-      }
-
-      /* Workspace Split */
-      .workspace {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) 468px;
-        min-height: 0;
-        height: 100%;
-      }
-
-      .viewport-pane {
-        position: relative;
-        min-width: 0;
-        min-height: 0;
-        background: var(--bg-canvas);
-        overflow: hidden;
-      }
-
-      #viewport {
-        display: block;
-        width: 100%;
-        height: 100%;
-        cursor: grab;
-        touch-action: none;
-      }
-
-      #viewport.is-panning {
-        cursor: grabbing;
-      }
-
-      #viewport.is-pin-hover {
-        cursor: pointer;
-      }
-
-      .viewport-hud {
-        position: absolute;
-        left: 14px;
-        bottom: 12px;
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        pointer-events: none;
-        font-family: var(--font-mono);
-        font-size: 11.5px;
-        color: var(--text-muted);
-        font-variant-numeric: tabular-nums;
-      }
-
-      .viewport-toast {
-        position: absolute;
-        right: 14px;
-        top: 14px;
-        padding: 7px 12px;
-        border: 1px solid var(--border-strong);
-        border-radius: 6px;
-        background: rgba(18, 23, 31, 0.94);
-        color: var(--text-primary);
-        font-size: 12px;
-        font-family: var(--font-mono);
-        opacity: 0;
-        transform: translateY(-4px);
-        pointer-events: none;
-        transition: opacity 160ms ease, transform 160ms ease;
-      }
-
-      .viewport-toast.is-visible {
-        opacity: 1;
-        transform: translateY(0);
-      }
-
-      .viewport-error {
-        position: absolute;
-        inset: 20px;
-        display: none;
-        align-items: center;
-        justify-content: center;
-        pointer-events: none;
-      }
-
-      .viewport-error.is-visible {
-        display: flex;
-      }
-
-      .viewport-error-box {
-        pointer-events: auto;
-        max-width: 500px;
-        padding: 16px 18px;
-        border: 1px solid var(--fail-border);
-        border-radius: 8px;
-        background: rgba(18, 23, 31, 0.96);
-        color: var(--text-primary);
-      }
-
-      .viewport-error-title {
-        margin: 0 0 6px;
-        font-size: 14px;
-        font-weight: 700;
-        color: var(--fail);
-      }
-
-      .viewport-error-body {
-        margin: 0;
-        font-size: 12.5px;
-        color: var(--text-secondary);
-        font-family: var(--font-mono);
-        word-break: break-word;
-      }
-
-      /* Right Workshop Sidebar */
-      .sidebar {
-        display: flex;
-        flex-direction: column;
-        min-height: 0;
-        overflow-y: auto;
-        background: var(--bg-surface);
-        border-left: 1px solid var(--border);
-      }
-
-      .panel-section {
-        padding: 14px 16px;
-        border-bottom: 1px solid var(--border);
-      }
-
-      .panel-section:last-child {
-        border-bottom: none;
-      }
-
-      .panel-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        margin-bottom: 10px;
-      }
-
-      .panel-header-right {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-      }
-
-      .panel-heading {
-        margin: 0;
-        font-size: 13px;
-        font-weight: 600;
-        color: var(--text-primary);
-      }
-
-      .panel-meta {
-        font-family: var(--font-mono);
-        font-size: 11.5px;
-        color: var(--text-muted);
-        font-variant-numeric: tabular-nums;
-      }
-
-      /* Truthful Verdict Card */
-      .verdict-card {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        padding: 12px 14px;
-        border-radius: 7px;
-        border: 1px solid var(--border-strong);
-        background: var(--bg-elevated);
-      }
-
-      .verdict-card[data-verdict="PASS"] {
-        background: var(--pass-bg);
-        border-color: var(--pass-border);
-      }
-
-      .verdict-card[data-verdict="WARN"] {
-        background: var(--warn-bg);
-        border-color: var(--warn-border);
-      }
-
-      .verdict-card[data-verdict="FAIL"] {
-        background: var(--fail-bg);
-        border-color: var(--fail-border);
-      }
-
-      .verdict-card[data-verdict="INDETERMINATE"] {
-        background: var(--indeterminate-bg);
-        border-color: var(--indeterminate-border);
-      }
-
-      .verdict-top {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-      }
-
-      .verdict-badge {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        font-family: var(--font-mono);
-        font-size: 12px;
-        font-weight: 700;
-        letter-spacing: 0.04em;
-        padding: 2px 8px;
-        border-radius: 4px;
-        border: 1px solid var(--border-strong);
-        color: var(--text-primary);
-        background: rgba(12, 15, 20, 0.55);
-      }
-
-      .verdict-card[data-verdict="PASS"] .verdict-badge {
-        color: var(--pass);
-        border-color: var(--pass-border);
-      }
-
-      .verdict-card[data-verdict="WARN"] .verdict-badge {
-        color: var(--warn);
-        border-color: var(--warn-border);
-      }
-
-      .verdict-card[data-verdict="FAIL"] .verdict-badge {
-        color: var(--fail);
-        border-color: var(--fail-border);
-      }
-
-      .verdict-card[data-verdict="INDETERMINATE"] .verdict-badge {
-        color: var(--indeterminate);
-        border-color: var(--indeterminate-border);
-      }
-
-      .verdict-meta-inline {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-family: var(--font-mono);
-        font-size: 11.5px;
-        color: var(--text-secondary);
-        font-variant-numeric: tabular-nums;
-      }
-
-      .verdict-units-warn {
-        color: var(--indeterminate);
-        font-weight: 600;
-      }
-
-      .verdict-summary {
-        margin: 0;
-        font-size: 13px;
-        font-weight: 500;
-        color: var(--text-primary);
-      }
-
-      .verdict-counts {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 8px;
-        font-family: var(--font-mono);
-        font-size: 11px;
-        color: var(--text-secondary);
-        font-variant-numeric: tabular-nums;
-      }
-
-      /* Diagnostics Panel */
-      .diag-groups {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-      }
-
-      .diag-group-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        margin: 0 0 6px;
-        font-size: 11.5px;
-        font-weight: 600;
-        color: var(--text-secondary);
-      }
-
-      .diag-group-header.is-fail {
-        color: var(--fail);
-      }
-
-      .diag-group-header.is-indeterminate {
-        color: var(--indeterminate);
-      }
-
-      .diag-group-header.is-warn {
-        color: var(--warn);
-      }
-
-      .diag-feed {
-        list-style: none;
-        margin: 0;
-        padding: 0;
-        display: grid;
-        gap: 6px;
-      }
-
-      .diag-item {
-        width: 100%;
-        text-align: left;
-        padding: 8px 10px;
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        background: var(--bg-elevated);
-        color: var(--text-primary);
-        font-family: var(--font-sans);
-        font-size: 12px;
-        display: flex;
-        flex-direction: column;
-        gap: 3px;
-        transition: border-color 130ms ease, background-color 130ms ease;
-      }
-
-      .diag-item.is-clickable {
-        cursor: pointer;
-      }
-
-      .diag-item.is-clickable:hover {
-        background: var(--bg-hover);
-        border-color: var(--border-strong);
-      }
-
-      .diag-item.is-clickable:focus-visible {
-        outline: 2px solid var(--focus-ring);
-        outline-offset: 1px;
-      }
-
-      .diag-item.is-fail {
-        border-color: rgba(248, 113, 113, 0.25);
-        background: rgba(248, 113, 113, 0.06);
-      }
-
-      .diag-item.is-indeterminate {
-        border-color: rgba(167, 139, 250, 0.28);
-        background: rgba(167, 139, 250, 0.07);
-      }
-
-      .diag-item.is-warn {
-        border-color: rgba(251, 191, 36, 0.24);
-        background: rgba(251, 191, 36, 0.05);
-      }
-
-      .diag-item.is-selected {
-        border-color: var(--focus-ring);
-        background: rgba(56, 189, 248, 0.13);
-      }
-
-      .diag-row-top {
-        display: flex;
-        align-items: baseline;
-        justify-content: space-between;
-        gap: 8px;
-      }
-
-      .diag-title {
-        font-weight: 600;
-        color: var(--text-primary);
-      }
-
-      .diag-coords {
-        font-family: var(--font-mono);
-        font-size: 11px;
-        color: var(--text-muted);
-        font-variant-numeric: tabular-nums;
-        white-space: nowrap;
-        flex-shrink: 0;
-      }
-
-      .diag-item.is-selected .diag-coords {
-        color: #7dd3fc;
-      }
-
-      .diag-detail {
-        color: var(--text-secondary);
-        font-size: 11.5px;
-        word-break: break-word;
-      }
-
-      .diag-suppressed {
-        margin: 6px 0 0;
-        font-size: 11.5px;
-        color: var(--text-muted);
-        font-family: var(--font-mono);
-      }
-
-      /* Layer Table */
-      .layer-table-wrap {
-        overflow-x: auto;
-        margin: 0 -4px;
-        padding: 0 4px;
-      }
-
-      .layer-table {
-        width: 100%;
-        border-collapse: collapse;
-        font-size: 12px;
-        font-variant-numeric: tabular-nums;
-      }
-
-      .layer-table th {
-        padding: 5px 4px 6px;
-        text-align: left;
-        font-size: 11px;
-        font-weight: 600;
-        color: var(--text-muted);
-        border-bottom: 1px solid var(--border);
-        white-space: nowrap;
-      }
-
-      .layer-table th.num,
-      .layer-table td.num {
-        text-align: right;
-        font-family: var(--font-mono);
-      }
-
-      .layer-table td {
-        padding: 6px 4px;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.045);
-        vertical-align: middle;
-        white-space: nowrap;
-      }
-
-      .layer-row.is-hidden td {
-        opacity: 0.45;
-      }
-
-      .layer-row.is-no-output td.layer-name-cell {
-        text-decoration: line-through;
-        text-decoration-color: var(--text-muted);
-      }
-
-      .layer-id-wrap {
-        display: flex;
-        align-items: center;
-        gap: 5px;
-      }
-
-      .layer-swatch {
-        display: inline-block;
-        width: 11px;
-        height: 11px;
-        border-radius: 2px;
-        border: 1px solid rgba(226, 232, 240, 0.35);
-        flex-shrink: 0;
-      }
-
-      .layer-code {
-        font-family: var(--font-mono);
-        font-weight: 600;
-        color: var(--text-primary);
-      }
-
-      .layer-name-cell {
-        max-width: 106px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        color: var(--text-primary);
-      }
-
-      .layer-mode {
-        color: var(--text-secondary);
-      }
-
-      .val-implicit {
-        color: var(--text-muted);
-        font-style: italic;
-        text-decoration: underline dotted rgba(148, 163, 184, 0.38);
-        text-underline-offset: 2px;
-        cursor: help;
-      }
-
-      .eye-btn {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 26px;
-        height: 26px;
-        padding: 0;
-        border: 1px solid transparent;
-        border-radius: 4px;
-        background: transparent;
-        color: var(--text-secondary);
-        cursor: pointer;
-        transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
-      }
-
-      .eye-btn:hover {
-        background: var(--bg-elevated);
-        border-color: var(--border-strong);
-        color: var(--text-primary);
-      }
-
-      .eye-btn:focus-visible {
-        outline: 2px solid var(--focus-ring);
-        outline-offset: 1px;
-      }
-
-      .eye-btn[aria-pressed="false"] {
-        color: var(--text-muted);
-      }
-
-      .sublayer-row td {
-        padding-top: 4px;
-        padding-bottom: 5px;
-        background: rgba(255, 255, 255, 0.015);
-        color: var(--text-secondary);
-        font-size: 11.5px;
-      }
-
-      .sublayer-label {
-        padding-left: 16px;
-        color: var(--text-muted);
-        font-family: var(--font-mono);
-      }
-
-      .empty-note {
-        margin: 2px 0 0;
-        font-size: 12px;
-        color: var(--text-muted);
-      }
-
-      /* Metrics Grid */
-      .metrics-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 8px 14px;
-        margin: 0;
-      }
-
-      .metric-item {
-        padding-bottom: 6px;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.045);
-      }
-
-      .metric-item dt {
-        font-size: 11px;
-        color: var(--text-muted);
-        margin-bottom: 2px;
-      }
-
-      .metric-item dd {
-        margin: 0;
-        font-family: var(--font-mono);
-        font-size: 12.5px;
-        color: var(--text-primary);
-        font-variant-numeric: tabular-nums;
-      }
-
-      .legend-line {
-        display: flex;
-        align-items: center;
-        gap: 14px;
-        margin-top: 10px;
-        font-size: 11.5px;
-        color: var(--text-muted);
-      }
-
-      .legend-item {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-      }
-
-      .legend-dash {
-        display: inline-block;
-        width: 18px;
-        border-top: 1.5px dashed var(--text-secondary);
-      }
-
-      /* Bottom Status Bar */
-      .statusbar {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 16px;
-        padding: 6px 16px;
-        background: var(--bg-surface);
-        border-top: 1px solid var(--border);
-        font-family: var(--font-mono);
-        font-size: 11.5px;
-        color: var(--text-secondary);
-        font-variant-numeric: tabular-nums;
-        overflow-x: auto;
-      }
-
-      .status-group {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        white-space: nowrap;
-      }
-
-      .status-sep {
-        color: var(--text-muted);
-      }
-
-      .status-value {
-        color: var(--text-primary);
-      }
-
-      .status-state-ok {
-        color: var(--pass);
-      }
-
-      .status-state-warn {
-        color: var(--warn);
-      }
-
-      .status-state-error {
-        color: var(--fail);
-      }
-
-      .status-state-indeterminate {
-        color: var(--indeterminate);
-      }
-
-      @media (max-width: 1020px) {
-        .app-shell {
-          height: auto;
-          min-height: 100vh;
-          overflow: visible;
-        }
-
-        .topbar {
-          flex-wrap: wrap;
-          gap: 10px;
-        }
-
-        .topbar-actions {
-          flex: 1 1 100%;
-          min-width: 0;
-          max-width: 100%;
-          flex-wrap: wrap;
-        }
-
-        .dropzone {
-          order: 3;
-          flex-basis: 100%;
-          max-width: none;
-        }
-
-        .workspace {
-          grid-template-columns: 1fr;
-          grid-template-rows: 54vh auto;
-        }
-
-        .sidebar {
-          border-left: none;
-          border-top: 1px solid var(--border);
-          overflow-y: visible;
-        }
-      }
-    </style>
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Laser File Checker and Viewer for LightBurn (.lbrn2), SVG, and DXF" />
+    <meta
+      property="og:description"
+      content="Free browser tool to check and view LightBurn (.lbrn, .lbrn2), SVG, and DXF cut files. Find tiny gaps, double lines, crossing paths, stray dots, and missing sizes right on your computer without uploading files. Save LightBurn files as clean SVG."
+    />
+    <meta property="og:site_name" content="lbrn / cutlint" />
+    <script>try{if(localStorage.getItem("lbrn_theme")==="dark")document.documentElement.dataset.theme="dark"}catch(e){}</script>
+    <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <div class="app-shell">
-      <header class="topbar">
-        <span class="brand">LBRN CAM</span>
+    <!-- Shared hidden file picker used by both Home Page and Studio -->
+    <input
+      id="file-input"
+      class="sr-only"
+      type="file"
+      accept=".lbrn,.lbrn2,.svg,.dxf,.xml"
+      aria-label="Choose a LightBurn, SVG, or DXF file from your computer"
+    />
 
-        <label class="dropzone" id="dropzone" for="file-input">
-          <input
-            id="file-input"
-            type="file"
-            accept=".lbrn,.lbrn2,.svg,.dxf,.xml"
-            aria-label="Open LightBurn, SVG, or DXF file locally"
-          />
-          <span class="dropzone-text" id="dropzone-label">Drop LightBurn, SVG, or DXF — 100% local</span>
-          <span class="dropzone-hint">.lbrn2 · .svg · .dxf</span>
-        </label>
+    <!-- ===================================================================
+         STATE 1: HOME LANDING PAGE (Preserved intact in DOM for 0.000 CLS)
+         =================================================================== -->
+    <div class="home-page" id="home-view">
+      <!-- Home Top Header (48px) -->
+      <header class="home-header">
+        <div class="home-header-inner">
+          <div class="home-brand-group">
+            <a href="#top" class="brand-mark">
+              <svg class="brand-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <rect x="2.5" y="2.5" width="15" height="15" rx="1.5" />
+                <path d="M10 5.5v9M5.5 10h9" />
+                <circle cx="10" cy="10" r="2.2" />
+              </svg>
+              <span>lbrn / cutlint</span>
+            </a>
+            <span class="offline-tag" title="Runs offline in your browser with zero file uploads">Offline Tool</span>
+          </div>
 
-        <div class="topbar-actions">
-          <button type="button" class="btn btn-primary" id="btn-load-demo">
-            Load Demo File
-          </button>
-          <button type="button" class="btn" id="btn-benchmark">
-            50k Benchmark
-          </button>
-          <button type="button" class="btn" id="btn-fit-view">
-            Fit to View
-          </button>
-          <button type="button" class="btn" id="btn-export-svg" disabled>
-            Export Clean SVG
-          </button>
+          <nav class="home-nav" aria-label="Page sections">
+            <a href="#use-cases" class="home-nav-link">Use Cases</a>
+            <a href="#checks" class="home-nav-link">What It Checks</a>
+            <a href="#api" class="home-nav-link">Scope and API</a>
+          </nav>
+
+          <div class="home-header-actions">
+            <button
+              type="button"
+              class="btn"
+              id="btn-home-theme"
+              data-theme-toggle="true"
+              aria-label="Switch between Light Paper and Dark Room theme"
+              title="Switch between Light Paper and Dark Room theme"
+            >
+              <svg class="icon-theme-sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <circle cx="8" cy="8" r="3" />
+                <path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1" stroke-linecap="round" />
+              </svg>
+              <svg class="icon-theme-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" hidden>
+                <path d="M13.2 9.8A5.6 5.6 0 016.2 2.8a5.6 5.6 0 107 7z" stroke-linejoin="round" />
+              </svg>
+              <span class="btn-label-desktop theme-toggle-label">Dark Room</span>
+            </button>
+
+            <a
+              class="btn btn-ghost home-github-link"
+              href="https://github.com/pngsvg/lbrn"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span>GitHub &#x2197;</span>
+            </a>
+          </div>
         </div>
       </header>
 
-      <main class="workspace">
-        <section class="viewport-pane" aria-label="2D CAM Viewport">
-          <canvas
-            id="viewport"
-            data-testid="cam-viewport"
-            aria-label="2D laser geometry viewport"
-          ></canvas>
+      <main id="top" class="home-main">
+        <!-- Zone 1: Above-the-Fold Hero and Interactive Input Window -->
+        <section class="hero-section" aria-labelledby="hero-heading">
+          <div class="home-container hero-container">
+            <div class="hero-copy">
+              <h1 id="hero-heading" class="hero-title">Free Laser and Cricut File Checker</h1>
+              <p class="hero-lead">
+                Open your LightBurn (.lbrn, .lbrn2), SVG, or DXF cut file right in your browser. Find tiny gaps, double cut lines, crossing paths, stray specks, and missing sizes before you cut. Nothing is uploaded to any server.
+              </p>
+            </div>
 
-          <div class="viewport-hud" id="viewport-hud">
-            <span>Drag to pan · Scroll to zoom</span>
-            <span aria-hidden="true">·</span>
-            <span id="hud-units">Units: mm</span>
-            <span aria-hidden="true">·</span>
-            <span id="hud-axis-state">Y-axis: up</span>
-          </div>
+            <!-- Interactive Input Window Card -->
+            <div class="input-window" id="home-drop-well">
+              <div class="drop-well">
+                <div class="drop-well-main">
+                  <svg class="drop-well-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                    <path d="M4 16.5v2a1.5 1.5 0 001.5 1.5h13a1.5 1.5 0 001.5-1.5v-2M12 4v11m0-11L8.5 7.5M12 4l3.5 3.5" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <div class="drop-well-text">
+                    <p class="drop-well-prompt">Drop your .lbrn, .lbrn2, .svg, or .dxf file here, or anywhere on this page.</p>
+                    <p class="drop-well-sub">Opens directly in the full-screen viewer with zoomable issue pins.</p>
+                  </div>
+                </div>
+                <div class="drop-well-cta">
+                  <button type="button" class="btn btn-primary btn-lg" id="btn-home-choose">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                      <path d="M2.5 5.5v7a1 1 0 001 1h9a1 1 0 001-1v-6a1 1 0 00-1-1H8L6.6 3.8A1 1 0 005.9 3.5H3.5a1 1 0 00-1 1z" />
+                    </svg>
+                    <span>Choose File</span>
+                  </button>
+                </div>
+              </div>
 
-          <div class="viewport-toast" id="viewport-toast" role="status" aria-live="polite"></div>
+              <!-- 5 One-Click Sample Buttons -->
+              <div class="sample-strip">
+                <p class="sample-strip-label">Try a sample file in the viewer:</p>
+                <div class="sample-btn-grid" id="home-sample-buttons">
+                  <button type="button" class="sample-btn" data-sample-id="demo-fail-lbrn2">
+                    <span class="sample-btn-icon is-fail" aria-hidden="true">
+                      <svg viewBox="0 0 20 20" width="16" height="16">
+                        <polygon points="6.2,1.5 13.8,1.5 18.5,6.2 18.5,13.8 13.8,18.5 6.2,18.5 1.5,13.8 1.5,6.2" fill="currentColor" />
+                        <path d="M6.8 6.8l6.4 6.4M13.2 6.8l-6.4 6.4" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" />
+                      </svg>
+                    </span>
+                    <span class="sample-btn-label">Demo File (.lbrn2 - Needs Fix)</span>
+                  </button>
 
-          <div
-            class="viewport-error"
-            id="viewport-error"
-            role="alert"
-            aria-live="assertive"
-          >
-            <div class="viewport-error-box">
-              <h2 class="viewport-error-title" id="viewport-error-title">Parse Error</h2>
-              <p class="viewport-error-body" id="viewport-error-message"></p>
+                  <button type="button" class="sample-btn" data-sample-id="clean-coaster-lbrn2">
+                    <span class="sample-btn-icon is-pass" aria-hidden="true">
+                      <svg viewBox="0 0 20 20" width="16" height="16">
+                        <circle cx="10" cy="10" r="8.5" fill="currentColor" />
+                        <path d="M6.2 10.2l2.6 2.6 5.2-5.4" fill="none" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </span>
+                    <span class="sample-btn-label">Clean Coaster (.lbrn2 - Ready)</span>
+                  </button>
+
+                  <button type="button" class="sample-btn" data-sample-id="microkink-specks-svg">
+                    <span class="sample-btn-icon is-warn" aria-hidden="true">
+                      <svg viewBox="0 0 20 20" width="16" height="16">
+                        <polygon points="10,2 18.6,17.2 1.4,17.2" fill="currentColor" />
+                        <path d="M10 7.2v4.6" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" />
+                        <circle cx="10" cy="14.5" r="1.15" fill="#FFFFFF" />
+                      </svg>
+                    </span>
+                    <span class="sample-btn-label">Tiny Bend and Specks (.svg - Check)</span>
+                  </button>
+
+                  <button type="button" class="sample-btn" data-sample-id="unitless-svg">
+                    <span class="sample-btn-icon is-indet" aria-hidden="true">
+                      <svg viewBox="0 0 20 20" width="16" height="16">
+                        <polygon points="10,1.4 18.6,10 10,18.6 1.4,10" fill="currentColor" />
+                        <path d="M8.1 7.9a2.1 2.1 0 014.0 0.7c0 1.2-1.9 1.4-1.9 2.6" fill="none" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round" />
+                        <circle cx="10.1" cy="14.2" r="1.1" fill="#FFFFFF" />
+                      </svg>
+                    </span>
+                    <span class="sample-btn-label">Missing Size (.svg - Unchecked)</span>
+                  </button>
+
+                  <button type="button" class="sample-btn" data-sample-id="cad-bracket-dxf">
+                    <span class="sample-btn-icon is-pass" aria-hidden="true">
+                      <svg viewBox="0 0 20 20" width="16" height="16">
+                        <circle cx="10" cy="10" r="8.5" fill="currentColor" />
+                        <path d="M6.2 10.2l2.6 2.6 5.2-5.4" fill="none" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </span>
+                    <span class="sample-btn-label">Metal Bracket (.dxf - Ready)</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="input-window-footer">
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                  <rect x="3" y="7" width="10" height="7" rx="1.2" />
+                  <path d="M5.5 7V5a2.5 2.5 0 015 0v2" />
+                </svg>
+                <span>Runs on your device. Your files never leave your computer.</span>
+              </div>
             </div>
           </div>
         </section>
 
-        <aside class="sidebar" aria-label="Preflight Verdict, Diagnostics, and Layers">
-          <section class="panel-section" aria-labelledby="heading-verdict">
-            <div class="verdict-card" id="verdict-card" data-verdict="READY" data-testid="verdict-card">
-              <div class="verdict-top">
-                <span class="verdict-badge" id="verdict-badge" data-testid="verdict-badge">READY</span>
-                <div class="verdict-meta-inline">
-                  <span id="verdict-format">—</span>
-                  <span aria-hidden="true">·</span>
-                  <span id="verdict-units">—</span>
+        <!-- Zone 2: Use Cases (3 Simple Cards) -->
+        <section id="use-cases" class="home-section" aria-labelledby="heading-use-cases">
+          <div class="home-container">
+            <div class="section-intro">
+              <h2 id="heading-use-cases" class="home-section-title">How Makers and Shops Use This Tool</h2>
+              <p class="home-section-sub">Check designs before cutting wood, acrylic, vinyl, or sheet metal.</p>
+            </div>
+
+            <div class="use-case-grid">
+              <article class="info-card">
+                <h3 class="info-card-title">View LightBurn Files and Save as SVG</h3>
+                <p class="info-card-body">
+                  Open .lbrn and .lbrn2 projects without LightBurn installed. Check each layer color and save a clean .svg file in real millimeters.
+                </p>
+              </article>
+
+              <article class="info-card">
+                <h3 class="info-card-title">Check SVG and DXF Files Before Cutting</h3>
+                <p class="info-card-body">
+                  Make sure your file has a real physical size (mm or inches) and catch broken corners before sending it to your laser or cutting machine.
+                </p>
+              </article>
+
+              <article class="info-card">
+                <h3 class="info-card-title">Check Shop Files Before Selling or Cutting</h3>
+                <p class="info-card-body">
+                  Find hidden auto-trace dots and un-outlined text before you sell digital designs online or start a shop job.
+                </p>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <!-- Zone 3: What It Checks (6 Simple Cards with Triple-Encoded Badges and Plain Tolerances) -->
+        <section id="checks" class="home-section home-section-tinted" aria-labelledby="heading-checks">
+          <div class="home-container">
+            <div class="section-intro">
+              <h2 id="heading-checks" class="home-section-title">What It Checks</h2>
+              <p class="home-section-sub">Each pin shows the exact problem spot on your drawing using color, shape, and symbol.</p>
+            </div>
+
+            <div class="checks-grid">
+              <article class="check-card">
+                <div class="check-card-head">
+                  <span class="check-badge is-fail">
+                    <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                      <polygon points="6.2,1.5 13.8,1.5 18.5,6.2 18.5,13.8 13.8,18.5 6.2,18.5 1.5,13.8 1.5,6.2" fill="currentColor" />
+                      <path d="M6.8 6.8l6.4 6.4M13.2 6.8l-6.4 6.4" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" />
+                    </svg>
+                    <span>Fix</span>
+                  </span>
+                  <span class="check-tol" translate="no">0.002 mm to 1.0 mm</span>
                 </div>
-              </div>
-              <p class="verdict-summary" id="verdict-summary">Waiting for WASM preflight engine…</p>
-              <div class="verdict-counts" id="verdict-counts">100% local · Zero upload</div>
-            </div>
-          </section>
+                <h3 class="info-card-title">Tiny Gaps and Open Paths</h3>
+                <p class="info-card-body">
+                  Finds corners where two line ends almost touch but leave a gap, so parts drop out cleanly instead of sticking.
+                </p>
+              </article>
 
-          <section class="panel-section" aria-labelledby="heading-diagnostics">
-            <div class="panel-header">
-              <h2 class="panel-heading" id="heading-diagnostics">Diagnostics</h2>
-              <div class="panel-header-right">
-                <span class="panel-meta" id="diag-count">0 items</span>
-                <button
-                  type="button"
-                  class="btn btn-compact btn-toggle"
-                  id="btn-toggle-pins"
-                  aria-pressed="true"
-                  title="Show or hide defect pins on the canvas"
+              <article class="check-card">
+                <div class="check-card-head">
+                  <span class="check-badge is-fail">
+                    <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                      <polygon points="6.2,1.5 13.8,1.5 18.5,6.2 18.5,13.8 13.8,18.5 6.2,18.5 1.5,13.8 1.5,6.2" fill="currentColor" />
+                      <path d="M6.8 6.8l6.4 6.4M13.2 6.8l-6.4 6.4" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" />
+                    </svg>
+                    <span>Fix</span>
+                  </span>
+                  <span class="check-tol" translate="no">0.025 mm</span>
+                </div>
+                <h3 class="info-card-title">Double and Overlapping Lines</h3>
+                <p class="info-card-body">
+                  Catches stacked cut lines sitting on top of each other that make a laser burn the same edge twice.
+                </p>
+              </article>
+
+              <article class="check-card">
+                <div class="check-card-head">
+                  <span class="check-badge is-warn">
+                    <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                      <polygon points="10,2 18.6,17.2 1.4,17.2" fill="currentColor" />
+                      <path d="M10 7.2v4.6" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" />
+                      <circle cx="10" cy="14.5" r="1.15" fill="#FFFFFF" />
+                    </svg>
+                    <span>Fix / Check</span>
+                  </span>
+                  <span class="check-tol" translate="no">0.025 mm to 0.25 mm</span>
+                </div>
+                <h3 class="info-card-title">Crossing Lines and Small Bends</h3>
+                <p class="info-card-body">
+                  Flags lines that cross each other as errors, and marks tiny sharp bends that can snag vinyl blades or CNC offsets.
+                </p>
+              </article>
+
+              <article class="check-card">
+                <div class="check-card-head">
+                  <span class="check-badge is-warn">
+                    <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                      <polygon points="10,2 18.6,17.2 1.4,17.2" fill="currentColor" />
+                      <path d="M10 7.2v4.6" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" />
+                      <circle cx="10" cy="14.5" r="1.15" fill="#FFFFFF" />
+                    </svg>
+                    <span>Check</span>
+                  </span>
+                  <span class="check-tol" translate="no">0.25 mm or smaller</span>
+                </div>
+                <h3 class="info-card-title">Stray Specks and Zero-Length Dots</h3>
+                <p class="info-card-body">
+                  Spots leftover auto-trace dots and micro shapes that leave unwanted burn marks on your material.
+                </p>
+              </article>
+
+              <article class="check-card">
+                <div class="check-card-head">
+                  <span class="check-badge is-indet">
+                    <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                      <polygon points="10,1.4 18.6,10 10,18.6 1.4,10" fill="currentColor" />
+                      <path d="M8.1 7.9a2.1 2.1 0 014.0 0.7c0 1.2-1.9 1.4-1.9 2.6" fill="none" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round" />
+                      <circle cx="10.1" cy="14.2" r="1.1" fill="#FFFFFF" />
+                    </svg>
+                    <span>Unchecked</span>
+                  </span>
+                  <span class="check-tol">Manual scale picker</span>
+                </div>
+                <h3 class="info-card-title">Missing File Size (Units)</h3>
+                <p class="info-card-body">
+                  Stops false passes when a file has no saved mm or inch size, and lets you pick the drawing unit to check it safely.
+                </p>
+              </article>
+
+              <article class="check-card">
+                <div class="check-card-head">
+                  <span class="check-badge is-indet">
+                    <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                      <polygon points="10,1.4 18.6,10 10,18.6 1.4,10" fill="currentColor" />
+                      <path d="M8.1 7.9a2.1 2.1 0 014.0 0.7c0 1.2-1.9 1.4-1.9 2.6" fill="none" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round" />
+                      <circle cx="10.1" cy="14.2" r="1.1" fill="#FFFFFF" />
+                    </svg>
+                    <span>Unchecked</span>
+                  </span>
+                  <span class="check-tol">Honest reporting</span>
+                </div>
+                <h3 class="info-card-title">Items That Cannot Be Checked</h3>
+                <p class="info-card-body">
+                  Flags live text without outlines, masks, hatches, and 3D shapes so nothing gets skipped in secret.
+                </p>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <!-- Zone 4: Honest Scope and Developer API -->
+        <section id="api" class="home-section" aria-labelledby="heading-scope">
+          <div class="home-container">
+            <div class="section-intro">
+              <h2 id="heading-scope" class="home-section-title">Honest Scope and Developer API</h2>
+              <p class="home-section-sub">Know what this checker covers and how to run it in your own web app.</p>
+            </div>
+
+            <div class="scope-grid">
+              <div class="info-card">
+                <h3 class="info-card-title">What This Tool Does</h3>
+                <ul class="plain-list">
+                  <li>Reads LightBurn (.lbrn, .lbrn2), SVG, and text DXF files locally in your browser.</li>
+                  <li>Checks exact lines, arcs, and curves for gaps, overlaps, crossings, tiny bends, and stray specks.</li>
+                  <li>Shows exact zoomable pins, plain-English fix tips, and downloadable local HTML or JSON reports.</li>
+                  <li>Exports LightBurn projects as clean millimeter SVG files without changing your original file.</li>
+                </ul>
+              </div>
+
+              <div class="info-card">
+                <h3 class="info-card-title">What This Tool Does Not Do</h3>
+                <ul class="plain-list">
+                  <li>It checks shape geometry only and does not edit or auto-fix your paths.</li>
+                  <li>It does not set laser power, speed, material settings, or bed size.</li>
+                  <li>It reads text DXF files, not binary DXF.</li>
+                  <li>It never uploads your files to a server or tracks what you open.</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="api-box">
+              <div class="api-box-head">
+                <div>
+                  <h3 class="info-card-title">JavaScript / WebAssembly Quickstart</h3>
+                  <p class="info-card-body">Run the same local checker inside your own upload form or storefront.</p>
+                </div>
+                <a
+                  class="btn"
+                  href="https://github.com/pngsvg/lbrn"
+                  target="_blank"
+                  rel="noopener noreferrer"
                 >
-                  Pins
-                </button>
+                  <span>View Source on GitHub &#x2197;</span>
+                </a>
               </div>
-            </div>
-            <div class="diag-groups" id="diag-groups" aria-live="polite">
-              <p class="empty-note">No defects or warnings.</p>
-            </div>
-          </section>
+              <pre class="code-block" translate="no"><code>import init, { preflight_bytes } from "./pkg/lbrn_wasm.js";
 
-          <section class="panel-section" aria-labelledby="heading-layers">
-            <div class="panel-header">
-              <h2 class="panel-heading" id="heading-layers">Cut &amp; Tool Layers</h2>
-              <span class="panel-meta" id="layer-count-meta">0 layers</span>
+await init();
+const bytes = new Uint8Array(await file.arrayBuffer());
+const scene = preflight_bytes(file.name, bytes);
+const report = JSON.parse(scene.take_meta_json());
+scene.free();</code></pre>
             </div>
-
-            <div class="layer-table-wrap">
-              <table class="layer-table" aria-label="Layer settings">
-                <thead id="layer-thead">
-                  <tr>
-                    <th scope="col" aria-label="Visibility">Vis</th>
-                    <th scope="col">Layer</th>
-                    <th scope="col">Name</th>
-                    <th scope="col">Mode</th>
-                    <th scope="col" class="num">Spd</th>
-                    <th scope="col" class="num">Pwr</th>
-                    <th scope="col" class="num">Pass</th>
-                    <th scope="col" class="num">Kerf</th>
-                    <th scope="col" class="num">Len</th>
-                  </tr>
-                </thead>
-                <tbody id="layer-tbody">
-                  <tr>
-                    <td colspan="9" class="empty-note">Waiting for WASM worker…</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <div class="legend-line">
-              <span class="legend-item">
-                <span class="legend-dash" aria-hidden="true"></span>
-                Tool (T1/T2) &amp; non-cut
-              </span>
-              <span class="legend-item">
-                <span class="val-implicit" title="Implicit default (not saved in LightBurn file)">Italic</span>
-                Implicit default
-              </span>
-            </div>
-          </section>
-
-          <section class="panel-section" aria-labelledby="heading-metrics">
-            <div class="panel-header">
-              <h2 class="panel-heading" id="heading-metrics">Scene Telemetry</h2>
-              <span class="panel-meta" id="diag-version">—</span>
-            </div>
-
-            <dl class="metrics-grid">
-              <div class="metric-item">
-                <dt>Active Cut Length</dt>
-                <dd id="metric-active-len">—</dd>
-              </div>
-              <div class="metric-item">
-                <dt>Non-Output Length</dt>
-                <dd id="metric-non-output-len">—</dd>
-              </div>
-              <div class="metric-item">
-                <dt>Visible Bounds</dt>
-                <dd id="metric-bounds">—</dd>
-              </div>
-              <div class="metric-item">
-                <dt>Contours (Drawn / Total)</dt>
-                <dd id="metric-entities">—</dd>
-              </div>
-              <div class="metric-item">
-                <dt>Parse Time</dt>
-                <dd id="metric-parse-ms">—</dd>
-              </div>
-              <div class="metric-item">
-                <dt>Lint Time</dt>
-                <dd id="metric-lint-ms">—</dd>
-              </div>
-              <div class="metric-item">
-                <dt>Transfer Time</dt>
-                <dd id="metric-transfer-ms">—</dd>
-              </div>
-              <div class="metric-item">
-                <dt>First Render</dt>
-                <dd id="metric-first-render-ms">—</dd>
-              </div>
-            </dl>
-          </section>
-        </aside>
+          </div>
+        </section>
       </main>
 
-      <footer class="statusbar" aria-label="Performance and coordinate status bar">
-        <div class="status-group">
-          <span id="status-state" class="status-value">Initializing WASM…</span>
-          <span class="status-sep" aria-hidden="true">·</span>
-          <span>Parse <span id="status-parse-ms" class="status-value">—</span></span>
-          <span class="status-sep" aria-hidden="true">·</span>
-          <span>Lint <span id="status-lint-ms" class="status-value">—</span></span>
-          <span class="status-sep" aria-hidden="true">·</span>
-          <span>Transfer <span id="status-transfer-ms" class="status-value">—</span></span>
-          <span class="status-sep" aria-hidden="true">·</span>
-          <span>First Render <span id="status-first-render-ms" class="status-value">—</span></span>
-        </div>
-        <div class="status-group">
-          <span id="status-zoom">Zoom 100%</span>
-          <span class="status-sep" aria-hidden="true">·</span>
-          <span id="status-cursor">X 0.0 mm · Y 0.0 mm</span>
+      <footer class="home-footer">
+        <div class="home-container home-footer-inner">
+          <span>lbrn / cutlint - Open-source local file checker for LightBurn, SVG, and DXF.</span>
+          <a href="https://github.com/pngsvg/lbrn" target="_blank" rel="noopener noreferrer">GitHub</a>
         </div>
       </footer>
+    </div>
+
+    <!-- ===================================================================
+         STATE 2: ZERO-CLS FIXED STUDIO OVERLAY (position: fixed; inset: 0)
+         =================================================================== -->
+    <div
+      class="studio-overlay"
+      id="studio-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Cut File Checker Studio"
+      hidden
+    >
+      <div class="workbench">
+        <!-- Studio Top Bar (48px) -->
+        <header class="topbar">
+          <div class="topbar-left">
+            <button type="button" class="btn btn-back" id="btn-back-home" title="Return to Home Page">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M10 3.5L5.5 8 10 12.5" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span>Back to Home</span>
+            </button>
+
+            <span class="topbar-sep" aria-hidden="true"></span>
+
+            <div class="file-meta">
+              <span class="file-name" id="file-name" title="Active file">workshop-demo.lbrn2</span>
+              <span class="format-chip" id="file-format" translate="no">.lbrn2</span>
+              <span class="file-dims" id="file-dims" translate="no">-</span>
+            </div>
+          </div>
+
+          <div class="topbar-right">
+            <div class="sample-select-wrap">
+              <label for="sample-select" class="sr-only">Sample files</label>
+              <select id="sample-select" class="sample-select" aria-label="Sample files"></select>
+              <svg class="sample-select-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </div>
+
+            <button type="button" class="btn btn-primary" id="btn-open-file" title="Open a .lbrn, .lbrn2, .svg, or .dxf file from your computer">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M2.5 5.5v7a1 1 0 001 1h9a1 1 0 001-1v-6a1 1 0 00-1-1H8L6.6 3.8A1 1 0 005.9 3.5H3.5a1 1 0 00-1 1z" />
+              </svg>
+              <span>Open File</span>
+            </button>
+
+            <button
+              type="button"
+              class="btn"
+              id="btn-studio-theme"
+              data-theme-toggle="true"
+              aria-label="Switch between Light Paper and Dark Room theme"
+              title="Switch between Light Paper and Dark Room theme"
+            >
+              <svg class="icon-theme-sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <circle cx="8" cy="8" r="3" />
+                <path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1" stroke-linecap="round" />
+              </svg>
+              <svg class="icon-theme-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" hidden>
+                <path d="M13.2 9.8A5.6 5.6 0 016.2 2.8a5.6 5.6 0 107 7z" stroke-linejoin="round" />
+              </svg>
+              <span class="btn-label-desktop theme-toggle-label">Dark Room</span>
+            </button>
+
+            <a
+              class="btn btn-ghost topbar-github"
+              href="https://github.com/pngsvg/lbrn"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span>GitHub &#x2197;</span>
+            </a>
+          </div>
+        </header>
+
+        <!-- Studio 2-Pane Split -->
+        <div class="workspace">
+          <!-- Left Pane: Drafting Canvas -->
+          <section class="canvas-pane" aria-label="2D Drawing Canvas">
+            <canvas
+              id="viewport"
+              data-testid="cam-viewport"
+              aria-label="2D cut drawing sheet"
+            ></canvas>
+
+            <!-- Desktop Bottom-Left Floating Controls (44px tap targets) -->
+            <div class="canvas-controls" role="toolbar" aria-label="Canvas view controls">
+              <button type="button" class="ctrl-btn" id="btn-zoom-out" aria-label="Zoom out (-)" title="Zoom out (-)">&minus;</button>
+              <span class="ctrl-zoom-readout" id="zoom-readout" translate="no">100%</span>
+              <button type="button" class="ctrl-btn" id="btn-zoom-in" aria-label="Zoom in (+)" title="Zoom in (+)">+</button>
+              <button type="button" class="ctrl-btn" id="btn-fit-view" title="Fit drawing to view (0)">Fit</button>
+              <button type="button" class="ctrl-btn" id="btn-toggle-grid" aria-pressed="true" title="Toggle grid lines (G)">Grid</button>
+              <button type="button" class="ctrl-btn" id="btn-toggle-pins" aria-pressed="true" title="Toggle issue pins (hold Space to hide)">Pins</button>
+            </div>
+
+            <!-- Mobile Right-Edge 44px Controls -->
+            <div class="mobile-canvas-controls" role="toolbar" aria-label="Touch zoom controls">
+              <button type="button" class="mobile-ctrl-btn" id="btn-m-zoom-in" aria-label="Zoom in">+</button>
+              <button type="button" class="mobile-ctrl-btn" id="btn-m-zoom-out" aria-label="Zoom out">&minus;</button>
+              <button type="button" class="mobile-ctrl-btn" id="btn-m-fit" aria-label="Fit to view">Fit</button>
+            </div>
+
+            <!-- Desktop Bottom-Right Floating Readout -->
+            <div class="canvas-readout" aria-label="Cursor position and timing">
+              <span class="readout-coords" id="cursor-readout" translate="no">X 0.0 · Y 0.0 mm</span>
+              <span class="readout-sep" aria-hidden="true">|</span>
+              <div class="unit-segmented" role="group" aria-label="Display units">
+                <button type="button" class="unit-seg-btn" id="btn-unit-mm" aria-pressed="true" translate="no">mm</button>
+                <button type="button" class="unit-seg-btn" id="btn-unit-in" aria-pressed="false" translate="no">in</button>
+              </div>
+              <span class="readout-sep" aria-hidden="true">|</span>
+              <span class="readout-axis" id="axis-readout" translate="no">Y-up</span>
+              <span class="readout-sep" aria-hidden="true">|</span>
+              <span class="readout-timing" id="timing-readout" translate="no">Checking... · 0 bytes uploaded</span>
+            </div>
+
+            <!-- Status Toast -->
+            <div class="viewport-toast" id="viewport-toast" role="status" aria-live="polite"></div>
+
+            <!-- Parse Error Overlay -->
+            <div class="viewport-error" id="viewport-error" role="alert" aria-live="assertive">
+              <div class="viewport-error-box">
+                <h2 class="viewport-error-title" id="viewport-error-title">Could not read file</h2>
+                <p class="viewport-error-body" id="viewport-error-message"></p>
+              </div>
+            </div>
+          </section>
+
+          <!-- Right Pane: Dual-Tab Inspector (Desktop 370px / Mobile Snap Bottom Sheet) -->
+          <aside
+            class="inspector"
+            id="inspector-sheet"
+            data-snap="peek"
+            aria-label="Preflight Inspector and JSON Output"
+          >
+            <!-- Mobile Drag/Tap Handle -->
+            <button
+              type="button"
+              class="sheet-handle-bar"
+              id="sheet-handle"
+              aria-expanded="false"
+              aria-label="Expand or collapse check panel"
+            >
+              <span class="sheet-handle-pill" aria-hidden="true"></span>
+            </button>
+
+            <!-- Mobile Peek Strip (Verdict Summary + 48px Thumb Pin Steppers) -->
+            <div class="sheet-peek-strip" id="sheet-peek-strip">
+              <div class="sheet-peek-info">
+                <div class="sheet-peek-verdict" id="peek-verdict-line">
+                  <span id="peek-verdict-icon" aria-hidden="true"></span>
+                  <span id="peek-verdict-headline">Loading...</span>
+                </div>
+                <div class="sheet-peek-counts" id="peek-verdict-counts" translate="no">-</div>
+              </div>
+              <div class="sheet-peek-steppers">
+                <button type="button" class="stepper-btn" id="btn-pin-prev" aria-label="Previous issue pin">&larr; Prev</button>
+                <button type="button" class="stepper-btn" id="btn-pin-next" aria-label="Next issue pin">Next &rarr;</button>
+              </div>
+            </div>
+
+            <!-- Mobile Sample Switcher (visible inside sheet on < 768px) -->
+            <div class="mobile-sample-row">
+              <label for="mobile-sample-select">Sample</label>
+              <select id="mobile-sample-select" class="sample-select" aria-label="Choose a sample file"></select>
+            </div>
+
+            <!-- Top 2-Tab Bar -->
+            <div class="inspector-tabs" role="tablist" aria-label="Inspector views">
+              <button
+                type="button"
+                class="tab-btn"
+                id="tab-preflight"
+                role="tab"
+                aria-selected="true"
+                aria-controls="panel-preflight"
+              >
+                Preflight
+              </button>
+              <button
+                type="button"
+                class="tab-btn"
+                id="tab-json"
+                role="tab"
+                aria-selected="false"
+                aria-controls="panel-json"
+              >
+                JSON Output
+              </button>
+            </div>
+
+            <!-- Tab 1: Preflight -->
+            <div class="tab-panel" id="panel-preflight" role="tabpanel" aria-labelledby="tab-preflight">
+              <div class="inspector-scroll" id="preflight-scroll">
+                <!-- Sticky Verdict Card -->
+                <div class="verdict-sticky">
+                  <div
+                    class="verdict-card"
+                    id="verdict-card"
+                    data-verdict="READY"
+                    data-testid="verdict-card"
+                    aria-live="polite"
+                  >
+                    <div class="verdict-header">
+                      <div class="verdict-headline-wrap">
+                        <span class="verdict-icon" id="verdict-icon" aria-hidden="true"></span>
+                        <h2 class="verdict-headline" id="verdict-headline">Starting checker...</h2>
+                      </div>
+                      <span class="verdict-code" id="verdict-badge" data-testid="verdict-badge" translate="no">READY</span>
+                    </div>
+                    <p class="verdict-counts" id="verdict-counts" translate="no">Opening local checker...</p>
+                    <p class="verdict-boundary">
+                      Checks shape geometry only. Also check laser power, speed, material, and bed size.
+                    </p>
+                    <div class="verdict-actions">
+                      <button type="button" class="btn btn-sm" id="btn-show-first" hidden>
+                        Show first issue
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Safe Missing-Units Calibrator Banner -->
+                <section class="calibrator-banner" id="calibrator-banner" aria-labelledby="calibrator-title" hidden>
+                  <h3 class="calibrator-title" id="calibrator-title">Set Drawing Unit Scale</h3>
+                  <p class="calibrator-text" id="calibrator-text">
+                    This file has no saved size. Pick the unit used when it was drawn to re-run the check:
+                  </p>
+                  <div class="calibrator-btn-grid">
+                    <button type="button" class="btn btn-sm scale-btn" data-scale-override="mm">Millimeters (1:1)</button>
+                    <button type="button" class="btn btn-sm scale-btn" data-scale-override="in">Inches (x25.4)</button>
+                    <button type="button" class="btn btn-sm scale-btn" data-scale-override="px96">SVG 96 DPI</button>
+                    <button type="button" class="btn btn-sm scale-btn" data-scale-override="pt72">Illustrator 72 DPI</button>
+                  </div>
+                  <div class="calibrator-reset-row" id="calibrator-reset-row" hidden>
+                    <button type="button" class="btn btn-sm" id="btn-reset-scale">Reset to File Units</button>
+                  </div>
+                </section>
+
+                <!-- Actionable Plain-English Grouped Findings -->
+                <section class="inspector-section" aria-labelledby="heading-findings">
+                  <div class="section-header">
+                    <h3 class="section-title" id="heading-findings">Findings</h3>
+                    <span class="section-meta" id="findings-count" translate="no">0 items</span>
+                  </div>
+                  <div class="finding-groups" id="finding-groups">
+                    <p class="empty-state">Checking shapes...</p>
+                  </div>
+                </section>
+
+                <!-- Layers Panel -->
+                <section class="inspector-section" aria-labelledby="heading-layers">
+                  <div class="section-header">
+                    <h3 class="section-title" id="heading-layers">Layers</h3>
+                    <span class="section-meta" id="layer-count-meta" translate="no">0 layers</span>
+                  </div>
+
+                  <div class="layers-toolbar">
+                    <label class="toggle-label" title="Make faint or bright yellow lines darker on screen. Does not change your file.">
+                      <input type="checkbox" id="chk-boost-faint" />
+                      <span>Boost faint lines</span>
+                    </label>
+                  </div>
+
+                  <ul class="layer-list" id="layer-list"></ul>
+
+                  <div class="layer-totals">
+                    <span>Active cut: <strong id="total-active-len" translate="no">-</strong></span>
+                    <span>Non-output: <strong id="total-non-output-len" translate="no">-</strong></span>
+                  </div>
+                </section>
+              </div>
+
+              <!-- Pinned Bottom Export Footer (2 Clear Buttons) -->
+              <div class="inspector-footer">
+                <div class="footer-btn-row">
+                  <button type="button" class="btn btn-footer" id="btn-download-report" disabled>
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                      <path d="M4 2.5h5.2L12.5 5.8v7.7a1 1 0 01-1 1h-7.5a1 1 0 01-1-1v-10a1 1 0 011-1z" />
+                      <path d="M9 2.5v3.5h3.5M5.5 9h5M5.5 11.5h3.5" stroke-linecap="round" />
+                    </svg>
+                    <span>Download Report</span>
+                  </button>
+
+                  <button type="button" class="btn btn-primary btn-footer" id="btn-export-svg" disabled>
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                      <path d="M8 2.5v7.5m0 0L5.2 7.2M8 10l2.8-2.8M2.5 11.5v1.2a1 1 0 001 1h9a1 1 0 001-1v-1.2" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    <span>Export Clean .svg</span>
+                  </button>
+                </div>
+                <p class="export-note" id="export-note">
+                  Creates new local files on your computer. Your original file is unchanged.
+                </p>
+              </div>
+            </div>
+
+            <!-- Tab 2: JSON Output -->
+            <div class="tab-panel" id="panel-json" role="tabpanel" aria-labelledby="tab-json" hidden>
+              <div class="json-toolbar">
+                <span class="section-meta" id="json-meta" translate="no">preflight_bytes()</span>
+                <div class="json-toolbar-actions">
+                  <button type="button" class="btn btn-sm" id="btn-copy-json">Copy JSON</button>
+                  <button type="button" class="btn btn-sm" id="btn-download-json">Download .json</button>
+                </div>
+              </div>
+              <pre class="json-pre" id="json-output" translate="no">{}</pre>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </div>
+
+    <!-- Full-Window Drag-and-Drop Overlay (works on both Home and Studio) -->
+    <div class="drop-overlay" id="drop-overlay" aria-hidden="true">
+      <div class="drop-overlay-card">
+        <p class="drop-overlay-title">Drop your file to check it locally</p>
+        <p class="drop-overlay-sub">.lbrn · .lbrn2 · .svg · .dxf - Runs on your device with zero uploads</p>
+      </div>
     </div>
 
     <script type="module" src="./app.js"></script>

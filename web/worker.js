@@ -1,5 +1,5 @@
 // ES module Web Worker for multi-format WASM preflight (.lbrn, .lbrn2, .svg, .dxf),
-// zero-copy display-list transfer, and deterministic LightBurn SVG export.
+// explicit user unit-scale override, zero-copy display-list transfer, and clean SVG export.
 
 let wasmModule = null;
 let cachedInitMs = null;
@@ -62,19 +62,30 @@ async function handleBoot() {
   });
 }
 
-async function handlePreflightBytes(buffer, name, source) {
+async function runPreflightOnCached(source, unitOverride) {
   const { wasm, initMs } = await ensureWasmReady();
-  const rawBytes = new Uint8Array(buffer);
-  cachedFileBytes = rawBytes;
-  cachedFileName = String(name || "untitled.lbrn2");
+  if (!cachedFileBytes) {
+    throw new Error("No file is loaded yet.");
+  }
 
+  const normalizedOverride = String(unitOverride || "").trim().toLowerCase();
   const workerStart = performance.now();
   let scene = null;
   try {
-    if (typeof wasm.preflight_bytes === "function") {
-      scene = wasm.preflight_bytes(cachedFileName, rawBytes);
+    if (
+      normalizedOverride &&
+      normalizedOverride !== "auto" &&
+      typeof wasm.preflight_bytes_with_scale === "function"
+    ) {
+      scene = wasm.preflight_bytes_with_scale(
+        cachedFileName,
+        cachedFileBytes,
+        normalizedOverride
+      );
+    } else if (typeof wasm.preflight_bytes === "function") {
+      scene = wasm.preflight_bytes(cachedFileName, cachedFileBytes);
     } else {
-      scene = wasm.parse_lbrn_bytes(rawBytes);
+      scene = wasm.parse_lbrn_bytes(cachedFileBytes);
     }
 
     const coords = toOwnedFloat32(scene.take_coords());
@@ -92,7 +103,8 @@ async function handlePreflightBytes(buffer, name, source) {
         type: "preflight-result",
         name: cachedFileName,
         source: source || "file",
-        byteLength: rawBytes.byteLength,
+        unitOverride: normalizedOverride || "auto",
+        byteLength: cachedFileBytes.byteLength,
         wasmVersion,
         initMs,
         totalWorkerMs,
@@ -112,10 +124,16 @@ async function handlePreflightBytes(buffer, name, source) {
   }
 }
 
+async function handlePreflightBytes(buffer, name, source, unitOverride) {
+  cachedFileBytes = new Uint8Array(buffer);
+  cachedFileName = String(name || "untitled.lbrn2");
+  await runPreflightOnCached(source, unitOverride);
+}
+
 async function handleExportSvg(visibleLayers) {
   const { wasm } = await ensureWasmReady();
   if (!cachedFileBytes) {
-    throw new Error("No LightBurn file is currently loaded for SVG export.");
+    throw new Error("No LightBurn file is loaded for SVG export.");
   }
 
   const layersArray = new Uint8Array(Array.isArray(visibleLayers) ? visibleLayers : []);
@@ -145,7 +163,17 @@ self.addEventListener("message", async (event) => {
     }
 
     if (message.type === "preflight-bytes" || message.type === "parse-bytes") {
-      await handlePreflightBytes(message.buffer, message.name, message.source);
+      await handlePreflightBytes(
+        message.buffer,
+        message.name,
+        message.source,
+        message.unitOverride
+      );
+      return;
+    }
+
+    if (message.type === "rerun-with-scale") {
+      await runPreflightOnCached("scale-override", message.unitOverride);
       return;
     }
 

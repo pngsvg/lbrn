@@ -17,6 +17,63 @@ use serde::Serialize;
 const BULGE_LINEAR_EPS: f64 = 1e-12;
 const CHORD_ZERO_EPS: f64 = 1e-12;
 const MOVE_CONTINUITY_EPS: f64 = 1e-4;
+/// `cut-ir`'s SVG importer converts SVG user units using 96 DPI (`25.4 / 96.0` mm per user unit).
+const SVG_BASE_PX_TO_MM: f64 = 25.4 / 96.0;
+
+/// Explicit user-selected unit scale applied only when a file has undeclared physical units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitOverride {
+    Millimeters,
+    Inches,
+    Px96,
+    Pt72,
+}
+
+impl UnitOverride {
+    /// Parses a unit override identifier from JS or CLI input.
+    ///
+    /// Returns `Ok(None)` for `""` or `"auto"` so embedded file units are used unchanged.
+    pub fn parse(raw: &str) -> Result<Option<Self>, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => Ok(None),
+            "mm" => Ok(Some(Self::Millimeters)),
+            "in" => Ok(Some(Self::Inches)),
+            "px96" => Ok(Some(Self::Px96)),
+            "pt72" => Ok(Some(Self::Pt72)),
+            other => Err(format!(
+                "Unsupported unit override \"{other}\": expected auto, mm, in, px96, or pt72"
+            )),
+        }
+    }
+
+    /// Physical unit tag assigned to the document once this scale is applied.
+    pub const fn target_units(self) -> Units {
+        match self {
+            Self::Millimeters | Self::Px96 | Self::Pt72 => Units::Millimeters,
+            Self::Inches => Units::Inches,
+        }
+    }
+
+    /// Multiplier converting one raw drawing unit into millimeters.
+    pub const fn scale_to_mm(self) -> f64 {
+        match self {
+            Self::Millimeters => 1.0,
+            Self::Inches => 25.4,
+            Self::Px96 => 25.4 / 96.0,
+            Self::Pt72 => 25.4 / 72.0,
+        }
+    }
+
+    /// Plain-English label describing the chosen scale.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Millimeters => "Millimeters (1:1)",
+            Self::Inches => "Inches (x25.4)",
+            Self::Px96 => "SVG 96 DPI",
+            Self::Pt72 => "Illustrator 72 DPI",
+        }
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
 mod perf_clock {
@@ -131,6 +188,9 @@ pub struct PreflightWarning {
 pub struct PreflightMetadata {
     pub format: String,
     pub units: String,
+    pub unit_source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit_override_label: Option<String>,
     pub y_up: bool,
     pub verdict: String,
     pub verdict_counts: VerdictCounts,
@@ -514,16 +574,82 @@ fn default_lbrn_resolved_for(layer: &LayerMeta) -> ResolvedCutSetting {
     resolve_cut_setting(&raw)
 }
 
+fn scale_pt(pt: Pt, factor: f64) -> Pt {
+    Pt::new(pt.x * factor, pt.y * factor)
+}
+
+/// Applies an explicit user-selected scale override to a document whose original units were
+/// `Units::Undeclared`. Leaves dimensionless arc bulges untouched and removes undeclared-unit
+/// ingest warnings so `cutlint` evaluates geometry at the chosen physical scale.
+fn apply_unit_override(doc: &mut CutDocument, unit_override: UnitOverride) -> bool {
+    if doc.units != Units::Undeclared {
+        return false;
+    }
+
+    let factor = if doc.format == SourceFormat::Svg {
+        unit_override.scale_to_mm() / SVG_BASE_PX_TO_MM
+    } else {
+        unit_override.scale_to_mm()
+    };
+
+    if (factor - 1.0).abs() > 1e-12 {
+        for contour in &mut doc.contours {
+            for seg in &mut contour.segments {
+                match seg {
+                    Segment::Line { start, end } | Segment::Arc { start, end, .. } => {
+                        *start = scale_pt(*start, factor);
+                        *end = scale_pt(*end, factor);
+                    }
+                    Segment::CubicBez { p0, p1, p2, p3 } => {
+                        *p0 = scale_pt(*p0, factor);
+                        *p1 = scale_pt(*p1, factor);
+                        *p2 = scale_pt(*p2, factor);
+                        *p3 = scale_pt(*p3, factor);
+                    }
+                }
+            }
+        }
+
+        for unsupported in &mut doc.unsupported_entities {
+            if let Some(loc) = &mut unsupported.location {
+                *loc = scale_pt(*loc, factor);
+            }
+        }
+
+        for warning in &mut doc.ingest_warnings {
+            if let Some(loc) = &mut warning.location {
+                *loc = scale_pt(*loc, factor);
+            }
+        }
+    }
+
+    doc.units = unit_override.target_units();
+    doc.ingest_warnings
+        .retain(|w| w.code != "UndeclaredSvgUnits" && w.code != "UndeclaredDxfUnits");
+
+    true
+}
+
 /// Unified multi-format preflight engine operating on `.lbrn`, `.lbrn2`, `.svg`, and `.dxf` bytes.
 ///
-/// Runs format ingestion into canonical `cut-ir`, executes the full `cutlint` geometric preflight
-/// linter, and packs flat binary display-list buffers without mutating the underlying `CutDocument`.
+/// Runs format ingestion into `cut-ir`, executes the `cutlint` geometric preflight linter,
+/// and packs flat binary display-list buffers without altering embedded file units.
 pub fn run_preflight(filename: &str, bytes: &[u8]) -> Result<PreflightOutput, String> {
+    run_preflight_with_scale(filename, bytes, None)
+}
+
+/// Runs multi-format preflight with an optional explicit [`UnitOverride`] applied only when
+/// the file itself did not declare physical units.
+pub fn run_preflight_with_scale(
+    filename: &str,
+    bytes: &[u8],
+    unit_override: Option<UnitOverride>,
+) -> Result<PreflightOutput, String> {
     let detected = detect_format(filename, bytes)?;
 
     let parse_start = now_ms();
     let mut lbrn_source: Option<LbrnDocument> = None;
-    let doc = match detected {
+    let mut doc = match detected {
         DetectedFormat::Lbrn | DetectedFormat::Lbrn2 => {
             let parsed =
                 lbrn::parse_lbrn(bytes, &ParseLimits::default()).map_err(|err| err.to_string())?;
@@ -541,6 +667,14 @@ pub fn run_preflight(filename: &str, bytes: &[u8]) -> Result<PreflightOutput, St
                 .map_err(|err| err.to_string())?;
             ir
         }
+    };
+
+    let (unit_source, unit_override_label) = match unit_override {
+        Some(ov) if apply_unit_override(&mut doc, ov) => (
+            "user_override".to_string(),
+            Some(ov.label().to_string()),
+        ),
+        _ => ("file".to_string(), None),
     };
     let parse_ms = (now_ms() - parse_start).max(0.0);
 
@@ -674,6 +808,8 @@ pub fn run_preflight(filename: &str, bytes: &[u8]) -> Result<PreflightOutput, St
     let meta = PreflightMetadata {
         format: format_label(doc.format).to_string(),
         units: units_label(doc.units).to_string(),
+        unit_source,
+        unit_override_label,
         y_up,
         verdict,
         verdict_counts,

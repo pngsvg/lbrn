@@ -1,5 +1,5 @@
 use lbrn::OP_CUBIC_TO;
-use lbrn_wasm::run_preflight;
+use lbrn_wasm::{run_preflight, run_preflight_with_scale, UnitOverride};
 
 #[test]
 fn clean_lbrn2_passes_with_display_list_and_y_up() {
@@ -186,4 +186,89 @@ fn svg_cubic_micro_kink_warns_with_extent_mm() {
     let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
     assert_eq!(parsed["verdict"], "WARN");
     assert_eq!(parsed["findings"][0]["code"], "MicroKink");
+}
+
+#[test]
+fn unitless_svg_override_scales_bounds_and_passes() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <rect x="10" y="10" width="80" height="80" fill="none" stroke="#000000" stroke-width="1"/>
+</svg>"##;
+
+    // Under "auto" (None), unitless SVG must remain INDETERMINATE with file unit source.
+    assert_eq!(UnitOverride::parse("").expect("empty parses as None"), None);
+    assert_eq!(
+        UnitOverride::parse("auto").expect("auto parses as None"),
+        None
+    );
+    assert!(UnitOverride::parse("furlongs").is_err());
+
+    let auto_out =
+        run_preflight_with_scale("unitless.svg", svg, None).expect("auto preflight should run");
+    assert_eq!(auto_out.meta.verdict, "INDETERMINATE");
+    assert_eq!(auto_out.meta.units, "undeclared");
+    assert_eq!(auto_out.meta.unit_source, "file");
+    assert_eq!(auto_out.meta.unit_override_label, None);
+
+    // Explicit 96 DPI override: 80 user units = 80 * 25.4 / 96 = 21.1667 mm -> PASS.
+    let px96_ov = UnitOverride::parse("px96")
+        .expect("px96 should parse")
+        .expect("px96 should produce Some");
+    let px96_out = run_preflight_with_scale("unitless.svg", svg, Some(px96_ov))
+        .expect("px96 override should preflight");
+    assert_eq!(px96_out.meta.verdict, "PASS");
+    assert_eq!(px96_out.meta.units, "mm");
+    assert_eq!(px96_out.meta.unit_source, "user_override");
+    assert_eq!(
+        px96_out.meta.unit_override_label.as_deref(),
+        Some("SVG 96 DPI")
+    );
+    let px96_bounds = px96_out
+        .meta
+        .metrics
+        .bounds
+        .expect("px96 scaled bounds must exist");
+    let expected_px96_w = 80.0 * (25.4 / 96.0);
+    assert!(
+        ((px96_bounds[2] - px96_bounds[0]) - expected_px96_w).abs() < 0.05,
+        "expected px96 width ~ {expected_px96_w}, got {}",
+        px96_bounds[2] - px96_bounds[0]
+    );
+
+    // Explicit Inches override: 80 user units = 80 * 25.4 = 2032.0 mm -> PASS.
+    let in_ov = UnitOverride::parse("in")
+        .expect("in should parse")
+        .expect("in should produce Some");
+    let in_out = run_preflight_with_scale("unitless.svg", svg, Some(in_ov))
+        .expect("in override should preflight");
+    assert_eq!(in_out.meta.verdict, "PASS");
+    assert_eq!(in_out.meta.units, "in");
+    assert_eq!(in_out.meta.unit_source, "user_override");
+    assert_eq!(
+        in_out.meta.unit_override_label.as_deref(),
+        Some("Inches (x25.4)")
+    );
+    let in_bounds = in_out
+        .meta
+        .metrics
+        .bounds
+        .expect("inch scaled bounds must exist");
+    let expected_in_w = 80.0 * 25.4;
+    assert!(
+        ((in_bounds[2] - in_bounds[0]) - expected_in_w).abs() < 0.1,
+        "expected inch width ~ {expected_in_w} mm, got {}",
+        in_bounds[2] - in_bounds[0]
+    );
+
+    // Explicit Millimeters override: 80 user units = 80.0 mm -> PASS.
+    let mm_out = run_preflight_with_scale("unitless.svg", svg, Some(UnitOverride::Millimeters))
+        .expect("mm override should preflight");
+    assert_eq!(mm_out.meta.verdict, "PASS");
+    assert_eq!(mm_out.meta.units, "mm");
+    assert_eq!(mm_out.meta.unit_source, "user_override");
+    let mm_bounds = mm_out.meta.metrics.bounds.expect("mm bounds must exist");
+    assert!(
+        ((mm_bounds[2] - mm_bounds[0]) - 80.0).abs() < 0.05,
+        "expected mm width ~ 80.0, got {}",
+        mm_bounds[2] - mm_bounds[0]
+    );
 }

@@ -1,8 +1,9 @@
 pub mod preflight;
 
 pub use preflight::{
-    run_preflight, PreflightFinding, PreflightLayerMeta, PreflightMetadata, PreflightMetrics,
-    PreflightOutput, PreflightUnsupported, PreflightWarning, VerdictCounts,
+    run_preflight, run_preflight_with_scale, PreflightFinding, PreflightLayerMeta,
+    PreflightMetadata, PreflightMetrics, PreflightOutput, PreflightUnsupported, PreflightWarning,
+    UnitOverride, VerdictCounts,
 };
 
 use wasm_bindgen::prelude::*;
@@ -72,8 +73,12 @@ fn parse_lbrn_inner(bytes: &[u8]) -> Result<ParsedScene, String> {
     })
 }
 
-fn preflight_scene_inner(filename: &str, bytes: &[u8]) -> Result<ParsedScene, String> {
-    let output = preflight::run_preflight(filename, bytes)?;
+fn preflight_scene_inner(
+    filename: &str,
+    bytes: &[u8],
+    unit_override: Option<UnitOverride>,
+) -> Result<ParsedScene, String> {
+    let output = preflight::run_preflight_with_scale(filename, bytes, unit_override)?;
     let meta_json = serde_json::to_string(&output.meta)
         .map_err(|err| format!("Failed to serialize preflight metadata: {err}"))?;
 
@@ -104,7 +109,21 @@ pub fn parse_lbrn_bytes(bytes: &[u8]) -> Result<ParsedScene, JsValue> {
 /// preflight metadata.
 #[wasm_bindgen]
 pub fn preflight_bytes(filename: &str, bytes: &[u8]) -> Result<ParsedScene, JsValue> {
-    preflight_scene_inner(filename, bytes).map_err(|msg| JsValue::from_str(&msg))
+    preflight_scene_inner(filename, bytes, None).map_err(|msg| JsValue::from_str(&msg))
+}
+
+/// Parses and preflights `.lbrn`, `.lbrn2`, `.svg`, or `.dxf` bytes with an explicit user-selected
+/// `unit_override` (`""`, `"auto"`, `"mm"`, `"in"`, `"px96"`, or `"pt72"`), applied only when the
+/// source file itself does not declare physical units.
+#[wasm_bindgen]
+pub fn preflight_bytes_with_scale(
+    filename: &str,
+    bytes: &[u8],
+    unit_override: &str,
+) -> Result<ParsedScene, JsValue> {
+    let parsed_override =
+        UnitOverride::parse(unit_override).map_err(|msg| JsValue::from_str(&msg))?;
+    preflight_scene_inner(filename, bytes, parsed_override).map_err(|msg| JsValue::from_str(&msg))
 }
 
 /// Parses raw `.lbrn` or `.lbrn2` bytes and exports a deterministic SVG restricted to
