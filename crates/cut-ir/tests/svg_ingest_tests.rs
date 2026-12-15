@@ -1,8 +1,8 @@
 #![cfg(feature = "svg")]
 
 use cut_ir::{
-    evaluate_verdict, from_svg_bytes, ContourState, OperationKind, Segment, SourceFormat, SvgError,
-    SvgParseLimits, Units, Verdict,
+    evaluate_verdict, from_svg_bytes, ContourState, FormatAudit, OperationKind, Segment,
+    SourceFormat, SvgError, SvgParseLimits, Units, Verdict,
 };
 
 fn approx_eq(a: f64, b: f64, tol: f64) -> bool {
@@ -377,4 +377,24 @@ fn malformed_xml_and_non_svg_root_return_err_without_panicking() {
         from_svg_bytes(bad_utf8, &SvgParseLimits::default()),
         Err(SvgError::InvalidUtf8(_))
     ));
+}
+
+#[test]
+fn svg_document_attaches_source_bytes_len_and_format_audit() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="80mm" height="40mm" viewBox="0 0 80 40">
+        <style>.cut { stroke: #FF0000; fill: none; }</style>
+        <rect class="cut" x="0" y="0" width="80" height="40"/>
+    </svg>"##;
+
+    let (doc, audit) = from_svg_bytes(svg, &SvgParseLimits::default()).expect("parse SVG");
+    assert_eq!(doc.source_bytes_len, svg.len());
+    assert_eq!(doc.format_audit, FormatAudit::Svg(audit));
+    match &doc.format_audit {
+        FormatAudit::Svg(attached) => {
+            assert_eq!(attached.raw_path_count, 1);
+            assert_eq!(attached.style_tag_count, 1);
+            assert!(attached.has_physical_units);
+        }
+        other => panic!("expected FormatAudit::Svg, got {other:?}"),
+    }
 }

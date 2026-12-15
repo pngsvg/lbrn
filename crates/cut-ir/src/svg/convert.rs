@@ -4,7 +4,7 @@ use usvg::tiny_skia_path::{PathSegment, Point};
 
 use crate::geom::{Contour, ContourState, Pt, Segment};
 use crate::model::{
-    CutDocument, LayerMeta, OperationKind, SourceFormat, SourceProvenance, Units,
+    CutDocument, FormatAudit, LayerMeta, OperationKind, SourceFormat, SourceProvenance, Units,
 };
 
 use super::audit::RawAuditOutcome;
@@ -57,6 +57,7 @@ impl LayerRegistry {
             is_tool_layer: false,
             hidden: false,
             kerf_mm: None,
+            sublayer_kerfs_mm: Vec::new(),
         });
 
         (index, code)
@@ -140,6 +141,7 @@ pub(crate) fn convert_usvg_tree(
     tree: &usvg::Tree,
     units: Units,
     raw: &RawAuditOutcome,
+    source_bytes_len: usize,
     limits: &SvgParseLimits,
 ) -> Result<CutDocument, SvgError> {
     let mut state = ExtractState::new(limits);
@@ -174,6 +176,8 @@ pub(crate) fn convert_usvg_tree(
         unsupported_entities: raw.unsupported_entities.clone(),
         ingest_warnings: raw.ingest_warnings.clone(),
         raw_path_count: raw.audit.raw_path_count,
+        source_bytes_len,
+        format_audit: FormatAudit::Svg(raw.audit.clone()),
     })
 }
 

@@ -1,9 +1,9 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use cut_ir::{
-    evaluate_verdict, Contour, ContourState, CutDocument, DefectCode, Finding, IngestWarning,
-    LayerMeta, OperationKind, Pt, Segment, Severity, SourceFormat, SourceProvenance, Units,
-    UnsupportedEntity, Verdict, Winding,
+    compute_arc_params, evaluate_verdict, ArcParams, Contour, ContourState, CutDocument,
+    DefectCode, Finding, FormatAudit, IngestWarning, LayerMeta, OperationKind, Pt, Segment,
+    Severity, SourceFormat, SourceProvenance, Units, UnsupportedEntity, Verdict, Winding,
 };
 
 fn assert_approx(actual: f64, expected: f64, tol: f64, label: &str) {
@@ -64,11 +64,14 @@ fn sample_clean_doc() -> CutDocument {
             is_tool_layer: false,
             hidden: false,
             kerf_mm: Some(0.1),
+            sublayer_kerfs_mm: Vec::new(),
         }],
         contours: vec![contour],
         unsupported_entities: Vec::new(),
         ingest_warnings: Vec::new(),
         raw_path_count: 1,
+        source_bytes_len: 0,
+        format_audit: FormatAudit::None,
     }
 }
 
@@ -454,4 +457,71 @@ fn from_lbrn_unsupported_shape_blocks_pass_and_missing_backup_downgrades_to_warn
     let report_w = evaluate_verdict(&ir_w, &[]);
     assert!(!report_w.is_pass());
     assert_eq!(report_w.verdict, Verdict::Warn);
+}
+
+#[test]
+fn compute_arc_params_public_api_matches_bulge_geometry() {
+    // CCW quarter circle from (10, 0) to (0, 10) -> center (0, 0), radius 10, sweep +PI/2
+    let bulge = (FRAC_PI_2 / 4.0).tan();
+    let params: ArcParams = compute_arc_params(Pt::new(10.0, 0.0), Pt::new(0.0, 10.0), bulge)
+        .expect("quarter-circle bulge must yield Some(ArcParams)");
+
+    assert_approx(params.center.x, 0.0, 1e-6, "arc center x");
+    assert_approx(params.center.y, 0.0, 1e-6, "arc center y");
+    assert_approx(params.radius, 10.0, 1e-6, "arc radius");
+    assert_approx(params.start_angle, 0.0, 1e-6, "arc start_angle");
+    assert_approx(params.sweep, FRAC_PI_2, 1e-6, "arc sweep");
+
+    // Straight chord (bulge = 0) and zero-length chord must return None
+    assert!(compute_arc_params(Pt::new(0.0, 0.0), Pt::new(10.0, 0.0), 0.0).is_none());
+    assert!(compute_arc_params(Pt::new(5.0, 5.0), Pt::new(5.0, 5.0), 1.0).is_none());
+}
+
+#[cfg(feature = "lbrn")]
+#[test]
+fn lbrn_sublayer_kerf_propagates_without_overwriting_top_level_and_sets_source_bytes() {
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<LightBurnProject AppVersion="1.6.00" FormatVersion="1">
+  <CutSetting type="Scan">
+    <index Value="0"/>
+    <name Value="Fill + Kerf Sublayer"/>
+    <kerf Value="0.0"/>
+    <SubLayer type="Cut" index="1">
+      <kerf Value="0.15"/>
+    </SubLayer>
+    <SubLayer type="Cut" index="2">
+      <kerf Value="0.0"/>
+    </SubLayer>
+  </CutSetting>
+  <CutSetting type="Cut">
+    <index Value="1"/>
+    <name Value="Zero Kerf Everywhere"/>
+    <kerf Value="0.0"/>
+    <SubLayer type="Cut" index="1">
+      <kerf Value="0.0"/>
+    </SubLayer>
+  </CutSetting>
+  <Shape Type="Rect" CutIndex="0" W="40" H="20" Cr="0">
+    <XForm>1 0 0 1 20 10</XForm>
+  </Shape>
+  <Shape Type="Rect" CutIndex="1" W="10" H="10" Cr="0">
+    <XForm>1 0 0 1 50 10</XForm>
+  </Shape>
+</LightBurnProject>"#;
+
+    let doc = cut_ir::from_lbrn_bytes(xml.as_bytes(), &lbrn::ParseLimits::default())
+        .expect("from_lbrn_bytes should succeed");
+
+    assert_eq!(doc.source_bytes_len, xml.len());
+    assert_eq!(doc.format_audit, FormatAudit::None);
+
+    let layer0 = doc.layers.iter().find(|l| l.index == 0).expect("C00");
+    assert_eq!(layer0.kerf_mm, Some(0.0));
+    assert_eq!(layer0.sublayer_kerfs_mm, vec![0.15]);
+    assert!(layer0.has_any_kerf());
+
+    let layer1 = doc.layers.iter().find(|l| l.index == 1).expect("C01");
+    assert_eq!(layer1.kerf_mm, Some(0.0));
+    assert!(layer1.sublayer_kerfs_mm.is_empty());
+    assert!(!layer1.has_any_kerf());
 }

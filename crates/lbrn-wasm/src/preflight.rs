@@ -653,7 +653,8 @@ pub fn run_preflight_with_scale(
         DetectedFormat::Lbrn | DetectedFormat::Lbrn2 => {
             let parsed =
                 lbrn::parse_lbrn(bytes, &ParseLimits::default()).map_err(|err| err.to_string())?;
-            let ir = from_lbrn_document(&parsed);
+            let mut ir = from_lbrn_document(&parsed);
+            ir.source_bytes_len = bytes.len();
             lbrn_source = Some(parsed);
             ir
         }

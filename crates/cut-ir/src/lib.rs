@@ -14,16 +14,16 @@ pub mod svg;
 pub mod dxf;
 
 #[cfg(feature = "dxf")]
-pub use dxf::{from_dxf_bytes, DxfError, DxfParseLimits, DxfRawAudit};
+pub use dxf::{from_dxf_bytes, DxfError, DxfParseLimits};
 #[cfg(feature = "lbrn")]
-pub use from_lbrn::from_lbrn_document;
-pub use geom::{BBox, Contour, ContourState, Pt, Segment, Winding};
+pub use from_lbrn::{from_lbrn_bytes, from_lbrn_document};
+pub use geom::{compute_arc_params, ArcParams, BBox, Contour, ContourState, Pt, Segment, Winding};
 pub use model::{
-    CutDocument, DocumentMetrics, IngestWarning, LayerMeta, OperationKind, SourceFormat,
-    SourceProvenance, Units, UnsupportedEntity,
+    CutDocument, DocumentMetrics, DxfRawAudit, FormatAudit, IngestWarning, LayerMeta,
+    OperationKind, SourceFormat, SourceProvenance, SvgRawAudit, Units, UnsupportedEntity,
 };
 #[cfg(feature = "svg")]
-pub use svg::{from_svg_bytes, SvgError, SvgParseLimits, SvgRawAudit};
+pub use svg::{from_svg_bytes, SvgError, SvgParseLimits};
 pub use verdict::{
     evaluate_verdict, DefectCode, Finding, PassProof, Severity, Verdict, VerdictReport,
 };
@@ -39,6 +39,6 @@ mod tests {
 
     #[test]
     fn crate_version_matches_manifest() {
-        assert_eq!(crate_version(), "0.2.0");
+        assert_eq!(crate_version(), "0.2.1");
     }
 }

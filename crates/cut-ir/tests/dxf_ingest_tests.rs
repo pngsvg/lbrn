@@ -3,8 +3,8 @@
 use std::f64::consts::FRAC_PI_4;
 
 use cut_ir::{
-    evaluate_verdict, from_dxf_bytes, DxfError, DxfParseLimits, OperationKind, Pt, Segment,
-    SourceFormat, Units, Verdict,
+    evaluate_verdict, from_dxf_bytes, DxfError, DxfParseLimits, FormatAudit, OperationKind, Pt,
+    Segment, SourceFormat, Units, Verdict,
 };
 
 fn approx_eq(a: f64, b: f64, tol: f64) -> bool {
@@ -493,4 +493,55 @@ fn hostile_binary_cycle_minsert_bomb_nan_and_truncated_inputs_are_safely_rejecte
         from_dxf_bytes(bad_code, &DxfParseLimits::default()),
         Err(DxfError::InvalidGroupCode { line: 1, .. })
     ));
+}
+
+#[test]
+fn dxf_non_uniform_bulged_lwpolyline_tracks_distorted_arcs_warning_and_format_audit() {
+    let dxf = "\
+0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1021\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n\
+0\nBLOCK\n2\nBULGEBLK\n10\n0\n20\n0\n\
+0\nLWPOLYLINE\n8\n0\n70\n0\n10\n0\n20\n0\n42\n1.0\n10\n10\n20\n0\n\
+0\nENDBLK\n\
+0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n\
+0\nINSERT\n8\nCUT\n2\nBULGEBLK\n10\n0\n20\n0\n41\n2.0\n42\n1.0\n50\n0\n\
+0\nENDSEC\n0\nEOF\n";
+
+    let (doc, audit) = from_dxf_bytes(dxf.as_bytes(), &DxfParseLimits::default())
+        .expect("parse non-uniform bulged LWPOLYLINE DXF");
+
+    assert_eq!(doc.source_bytes_len, dxf.len());
+    assert_eq!(audit.distorted_lwpolyline_arcs, 1);
+    assert_eq!(doc.format_audit, FormatAudit::Dxf(audit));
+    match &doc.format_audit {
+        FormatAudit::Dxf(attached) => {
+            assert_eq!(attached.distorted_lwpolyline_arcs, 1);
+            assert_eq!(attached.acad_version.as_deref(), Some("AC1021"));
+        }
+        other => panic!("expected FormatAudit::Dxf, got {other:?}"),
+    }
+    assert!(
+        doc.ingest_warnings
+            .iter()
+            .any(|w| w.code == "DistortedLwpolylineArc"),
+        "expected DistortedLwpolylineArc warning, got {:?}",
+        doc.ingest_warnings
+    );
+
+    // Uniformly scaled bulged LWPOLYLINE must keep distorted_lwpolyline_arcs == 0 and zero warnings.
+    let uniform_dxf = "\
+0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n\
+0\nLWPOLYLINE\n8\nCUT\n70\n0\n10\n0\n20\n0\n42\n1.0\n10\n10\n20\n0\n\
+0\nENDSEC\n0\nEOF\n";
+    let (u_doc, u_audit) = from_dxf_bytes(uniform_dxf.as_bytes(), &DxfParseLimits::default())
+        .expect("parse uniform bulged LWPOLYLINE DXF");
+    assert_eq!(u_doc.source_bytes_len, uniform_dxf.len());
+    assert_eq!(u_audit.distorted_lwpolyline_arcs, 0);
+    assert_eq!(u_doc.format_audit, FormatAudit::Dxf(u_audit));
+    assert!(u_doc
+        .ingest_warnings
+        .iter()
+        .all(|w| w.code != "DistortedLwpolylineArc"));
 }

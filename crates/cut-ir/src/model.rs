@@ -75,6 +75,64 @@ pub struct LayerMeta {
     pub is_tool_layer: bool,
     pub hidden: bool,
     pub kerf_mm: Option<f64>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub sublayer_kerfs_mm: Vec<f64>,
+}
+
+impl LayerMeta {
+    /// Returns `true` when this layer or any LightBurn sub-layer declares a finite non-zero kerf.
+    pub fn has_any_kerf(&self) -> bool {
+        self.kerf_mm.is_some_and(|v| v.is_finite() && v.abs() > 1e-6)
+            || self
+                .sublayer_kerfs_mm
+                .iter()
+                .any(|&v| v.is_finite() && v.abs() > 1e-6)
+    }
+}
+
+/// Raw pre-normalization SVG audit counters captured from the source XML before `usvg`
+/// simplifies or drops unsupported constructs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SvgRawAudit {
+    pub raw_path_count: usize,
+    pub text_count: usize,
+    pub clip_path_count: usize,
+    pub mask_count: usize,
+    pub filter_count: usize,
+    pub image_count: usize,
+    pub gradient_or_pattern_count: usize,
+    pub even_odd_count: usize,
+    pub style_tag_count: usize,
+    pub has_physical_units: bool,
+}
+
+/// Raw pre-normalization DXF audit metadata captured while streaming the file.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DxfRawAudit {
+    pub acad_version: Option<String>,
+    pub codepage: Option<String>,
+    pub insunits: Option<i32>,
+    pub measurement: Option<i32>,
+    pub legacy_codepage_used: bool,
+    pub paper_space_entity_count: usize,
+    pub block_count: usize,
+    pub insert_count: usize,
+    pub spline_count: usize,
+    pub unsupported_count: usize,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub distorted_lwpolyline_arcs: usize,
+}
+
+/// Format-specific pre-normalization audit metadata attached directly to a [`CutDocument`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum FormatAudit {
+    #[default]
+    None,
+    Svg(SvgRawAudit),
+    Dxf(DxfRawAudit),
 }
 
 /// Record of an entity or modifier in the source file that could not be faithfully translated
@@ -128,6 +186,10 @@ pub struct CutDocument {
     pub unsupported_entities: Vec<UnsupportedEntity>,
     pub ingest_warnings: Vec<IngestWarning>,
     pub raw_path_count: usize,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub source_bytes_len: usize,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub format_audit: FormatAudit,
 }
 
 impl CutDocument {

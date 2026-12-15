@@ -150,15 +150,20 @@ pub enum Segment {
     },
 }
 
-#[derive(Debug, Clone, Copy)]
-struct ArcParams {
-    center: Pt,
-    radius: f64,
-    start_angle: f64,
-    sweep: f64,
+/// Geometric circular-arc parameters derived from a DXF-style bulge arc `(start, end, bulge)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ArcParams {
+    pub center: Pt,
+    pub radius: f64,
+    pub start_angle: f64,
+    pub sweep: f64,
 }
 
-fn compute_arc_params(start: Pt, end: Pt, bulge: f64) -> Option<ArcParams> {
+/// Computes circular-arc center, radius, start angle (radians), and signed sweep angle (radians)
+/// from endpoints and DXF-style `bulge = tan(sweep / 4)`. Returns `None` for straight or
+/// zero-length chords.
+pub fn compute_arc_params(start: Pt, end: Pt, bulge: f64) -> Option<ArcParams> {
     if !bulge.is_finite() || bulge.abs() < BULGE_LINEAR_EPS {
         return None;
     }

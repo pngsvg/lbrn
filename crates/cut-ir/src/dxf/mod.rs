@@ -48,21 +48,7 @@ impl Default for DxfParseLimits {
     }
 }
 
-/// Raw pre-normalization DXF audit metadata captured while streaming the file.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct DxfRawAudit {
-    pub acad_version: Option<String>,
-    pub codepage: Option<String>,
-    pub insunits: Option<i32>,
-    pub measurement: Option<i32>,
-    pub legacy_codepage_used: bool,
-    pub paper_space_entity_count: usize,
-    pub block_count: usize,
-    pub insert_count: usize,
-    pub spline_count: usize,
-    pub unsupported_count: usize,
-}
+pub use crate::model::DxfRawAudit;
 
 /// Error returned when Stage-0 admission, ASCII DXF lexing, numeric validation, or block
 /// expansion fails.
@@ -124,5 +110,5 @@ pub fn from_dxf_bytes(
     }
 
     let lexer = lexer::DxfLexer::new(input, limits.max_lines)?;
-    convert::parse_dxf_stream(lexer, limits)
+    convert::parse_dxf_stream(lexer, input.len(), limits)
 }

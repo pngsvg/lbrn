@@ -2,6 +2,14 @@
 
 All notable changes to `lbrn / cutlint` are documented in this file.
 
+## [0.2.1] - 2026-12-15
+
+### Additive `cut-ir` API Additions (`crates/cut-ir`)
+- Added `FormatAudit` (`None`, `Svg(SvgRawAudit)`, `Dxf(DxfRawAudit)`), `CutDocument.format_audit`, and `CutDocument.source_bytes_len` across SVG, DXF, and LightBurn ingestion (plus thin `from_lbrn_bytes` helper) while keeping existing return signatures unchanged.
+- Added `LayerMeta.sublayer_kerfs_mm` and `LayerMeta::has_any_kerf()` to propagate finite non-zero LightBurn `<SubLayer>` kerf offsets without overwriting top-level `LayerMeta.kerf_mm`.
+- Added `DxfRawAudit.distorted_lwpolyline_arcs` and a `DistortedLwpolylineArc` `IngestWarning` whenever a non-uniformly scaled DXF `LWPOLYLINE` arc bulge is converted to cubic Bezier curves.
+- Exposed `ArcParams` and `compute_arc_params` publicly from `cut_ir` and `cut_ir::geom` for downstream bulge-arc math reuse.
+
 ## v0.2.0 - 2026-12-15
 
 ### Multi-Format Cut-IR Ingestion (`crates/cut-ir`)

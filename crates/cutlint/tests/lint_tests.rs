@@ -1,7 +1,7 @@
 use cut_ir::{
     from_dxf_bytes, from_lbrn_document, from_svg_bytes, Contour, ContourState, CutDocument,
-    DefectCode, DxfParseLimits, LayerMeta, OperationKind, Pt, Segment, Severity, SourceFormat,
-    SourceProvenance, SvgParseLimits, Units, Verdict,
+    DefectCode, DxfParseLimits, FormatAudit, LayerMeta, OperationKind, Pt, Segment, Severity,
+    SourceFormat, SourceProvenance, SvgParseLimits, Units, Verdict,
 };
 use cutlint::{lint_document, LintConfig};
 
@@ -20,6 +20,7 @@ fn make_layer(index: u16, code: &str, do_output: bool, is_tool_layer: bool) -> L
         is_tool_layer,
         hidden: false,
         kerf_mm: None,
+        sublayer_kerfs_mm: Vec::new(),
     }
 }
 
@@ -59,6 +60,8 @@ fn make_doc(layers: Vec<LayerMeta>, contours: Vec<Contour>) -> CutDocument {
         unsupported_entities: Vec::new(),
         ingest_warnings: Vec::new(),
         raw_path_count,
+        source_bytes_len: 0,
+        format_audit: FormatAudit::None,
     }
 }
 
@@ -846,6 +849,7 @@ fn score_layer_single_line_t_junctions_are_excluded_while_true_crossings_fail() 
         is_tool_layer: false,
         hidden: false,
         kerf_mm: None,
+        sublayer_kerfs_mm: Vec::new(),
     };
 
     // Single-line letter 'R': vertical stem + loop returning to stem midpoint + diagonal leg T-junction

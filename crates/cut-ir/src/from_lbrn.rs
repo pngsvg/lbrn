@@ -7,11 +7,23 @@ use lbrn::{
 
 use crate::geom::{Contour, ContourState, Pt, Segment};
 use crate::model::{
-    CutDocument, IngestWarning, LayerMeta, OperationKind, SourceFormat, SourceProvenance, Units,
-    UnsupportedEntity,
+    CutDocument, FormatAudit, IngestWarning, LayerMeta, OperationKind, SourceFormat,
+    SourceProvenance, Units, UnsupportedEntity,
 };
 
 const CLOSE_EPSILON_MM: f64 = 1e-5;
+
+/// Parses raw `.lbrn` / `.lbrn2` bytes through `lbrn::parse_lbrn` and converts into a
+/// canonical [`CutDocument`] with `source_bytes_len = bytes.len()` and `format_audit = FormatAudit::None`.
+pub fn from_lbrn_bytes(
+    bytes: &[u8],
+    limits: &lbrn::ParseLimits,
+) -> Result<CutDocument, lbrn::LbrnError> {
+    let parsed = lbrn::parse_lbrn(bytes, limits)?;
+    let mut doc = from_lbrn_document(&parsed);
+    doc.source_bytes_len = bytes.len();
+    Ok(doc)
+}
 
 /// Converts a parsed `lbrn::LbrnDocument` into a canonical `CutDocument` without flattening
 /// cubic Bézier curves to polylines.
@@ -67,6 +79,13 @@ pub fn from_lbrn_document(doc: &LbrnDocument) -> CutDocument {
         let operation = map_operation(raw.cut_type, tool);
         let do_output = if tool { false } else { resolved.do_output.value };
 
+        let sublayer_kerfs_mm: Vec<f64> = raw
+            .sub_layers
+            .iter()
+            .filter_map(|sub| sub.kerf)
+            .filter(|&v| v.is_finite() && v.abs() > 1e-6)
+            .collect();
+
         layers.push(LayerMeta {
             index: u16::from(cut_index),
             code,
@@ -77,6 +96,7 @@ pub fn from_lbrn_document(doc: &LbrnDocument) -> CutDocument {
             is_tool_layer: tool,
             hidden: resolved.hide.value,
             kerf_mm: raw.kerf,
+            sublayer_kerfs_mm,
         });
     }
 
@@ -152,6 +172,8 @@ pub fn from_lbrn_document(doc: &LbrnDocument) -> CutDocument {
         unsupported_entities,
         ingest_warnings,
         raw_path_count,
+        source_bytes_len: doc.stats.total_bytes,
+        format_audit: FormatAudit::None,
     }
 }
 

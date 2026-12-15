@@ -50,6 +50,6 @@ mod tests {
 
     #[test]
     fn crate_version_matches_manifest() {
-        assert_eq!(crate_version(), "0.2.0");
+        assert_eq!(crate_version(), "0.2.1");
     }
 }

@@ -3,8 +3,8 @@ use std::f64::consts::{PI, TAU};
 
 use crate::geom::{Contour, ContourState, Pt, Segment};
 use crate::model::{
-    CutDocument, IngestWarning, LayerMeta, OperationKind, SourceFormat, SourceProvenance, Units,
-    UnsupportedEntity,
+    CutDocument, FormatAudit, IngestWarning, LayerMeta, OperationKind, SourceFormat,
+    SourceProvenance, Units, UnsupportedEntity,
 };
 
 use super::lexer::{DxfLexer, GroupPair};
@@ -192,6 +192,7 @@ impl LayerTable {
             is_tool_layer: false,
             hidden,
             kerf_mm: None,
+            sublayer_kerfs_mm: Vec::new(),
         });
     }
 
@@ -211,6 +212,7 @@ impl LayerTable {
             is_tool_layer: false,
             hidden: false,
             kerf_mm: None,
+            sublayer_kerfs_mm: Vec::new(),
         });
         index
     }
@@ -252,6 +254,7 @@ impl<'a> ParseCtx<'a> {
 /// Streams a complete ASCII DXF input and converts all exact 2D entities into a `CutDocument`.
 pub(crate) fn parse_dxf_stream(
     mut lexer: DxfLexer<'_>,
+    source_bytes_len: usize,
     limits: &DxfParseLimits,
 ) -> Result<(CutDocument, DxfRawAudit), DxfError> {
     let mut ctx = ParseCtx::new(limits);
@@ -344,6 +347,8 @@ pub(crate) fn parse_dxf_stream(
         unsupported_entities,
         ingest_warnings,
         raw_path_count,
+        source_bytes_len,
+        format_audit: FormatAudit::Dxf(ctx.audit.clone()),
     };
 
     Ok((doc, ctx.audit))
@@ -1442,11 +1447,17 @@ impl<'a> Emitter<'a> {
                 if vertices.len() < 2 {
                     return Ok(());
                 }
+                let is_lwpolyline = matches!(ent.kind, RawEntityKind::LwPolyline { .. });
                 let mut segs: Vec<Segment> = Vec::with_capacity(vertices.len());
+                let mut distorted_arcs = 0usize;
                 for pair in vertices.windows(2) {
                     let (start, bulge) = pair[0];
                     let (end, _) = pair[1];
-                    push_poly_segment(start, end, bulge, &total_xform, &mut segs);
+                    if push_poly_segment(start, end, bulge, &total_xform, &mut segs)
+                        && is_lwpolyline
+                    {
+                        distorted_arcs += 1;
+                    }
                 }
                 let closing_pair = if *closed {
                     vertices
@@ -1459,7 +1470,25 @@ impl<'a> Emitter<'a> {
                     None
                 };
                 if let Some((&(last_pt, last_bulge), &(first_pt, _))) = closing_pair {
-                    push_poly_segment(last_pt, first_pt, last_bulge, &total_xform, &mut segs);
+                    if push_poly_segment(last_pt, first_pt, last_bulge, &total_xform, &mut segs)
+                        && is_lwpolyline
+                    {
+                        distorted_arcs += 1;
+                    }
+                }
+                if distorted_arcs > 0 {
+                    self.audit.distorted_lwpolyline_arcs = self
+                        .audit
+                        .distorted_lwpolyline_arcs
+                        .saturating_add(distorted_arcs);
+                    self.ingest_warnings.push(IngestWarning {
+                        entity_id: Some(entity_id),
+                        code: "DistortedLwpolylineArc".to_string(),
+                        message: format!(
+                            "Non-uniformly scaled LWPOLYLINE arc was converted to cubic curves ({distorted_arcs} distorted arc segment(s))"
+                        ),
+                        location: None,
+                    });
                 }
                 self.commit_contour(segs, *closed, layer_index, provenance)?;
             }
@@ -1621,11 +1650,25 @@ impl<'a> Emitter<'a> {
     }
 }
 
-fn push_poly_segment(start: Pt, end: Pt, bulge: f64, xform: &Affine2D, out: &mut Vec<Segment>) {
-    if bulge.abs() < 1e-12 {
+/// Pushes a transformed polyline edge into `out`, returning `true` if a non-zero arc bulge
+/// was converted to cubic curves due to non-uniform scaling or shear.
+fn push_poly_segment(
+    start: Pt,
+    end: Pt,
+    bulge: f64,
+    xform: &Affine2D,
+    out: &mut Vec<Segment>,
+) -> bool {
+    if !bulge.is_finite() || bulge.abs() < 1e-12 {
         transform_segment(Segment::Line { start, end }, xform, out);
+        false
     } else {
+        let before_len = out.len();
         transform_segment(Segment::Arc { start, end, bulge }, xform, out);
+        !xform.is_uniform_similarity()
+            && out
+                .get(before_len..)
+                .is_some_and(|added| added.iter().any(|seg| matches!(seg, Segment::CubicBez { .. })))
     }
 }
 

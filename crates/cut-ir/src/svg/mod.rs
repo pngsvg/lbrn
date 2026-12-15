@@ -46,22 +46,7 @@ impl Default for SvgParseLimits {
     }
 }
 
-/// Raw pre-normalization SVG audit counters captured from the source XML before `usvg`
-/// simplifies or drops unsupported constructs.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct SvgRawAudit {
-    pub raw_path_count: usize,
-    pub text_count: usize,
-    pub clip_path_count: usize,
-    pub mask_count: usize,
-    pub filter_count: usize,
-    pub image_count: usize,
-    pub gradient_or_pattern_count: usize,
-    pub even_odd_count: usize,
-    pub style_tag_count: usize,
-    pub has_physical_units: bool,
-}
+pub use crate::model::SvgRawAudit;
 
 /// Error returned when Stage-0 admission, XML parsing, or `usvg` normalization fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +91,6 @@ pub fn from_svg_bytes(
     let tree = usvg::Tree::from_xmltree(&xml_doc, &opt, &resolvers)
         .map_err(|err| SvgError::UsvgError(err.to_string()))?;
 
-    let doc = convert::convert_usvg_tree(&tree, outcome.units, &outcome, limits)?;
+    let doc = convert::convert_usvg_tree(&tree, outcome.units, &outcome, input.len(), limits)?;
     Ok((doc, outcome.audit))
 }

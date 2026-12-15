@@ -326,7 +326,7 @@ mod tests {
 
     #[test]
     fn crate_version_and_defaults_match_spec() {
-        assert_eq!(crate_version(), "0.2.0");
+        assert_eq!(crate_version(), "0.2.1");
         let cfg = LintConfig::default();
         assert!((cfg.connected_tol_mm - 1e-4).abs() <= 1e-12);
         assert!((cfg.micro_gap_max_mm - 0.05).abs() <= 1e-12);
