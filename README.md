@@ -62,9 +62,9 @@ Crates in this repository keep `publish = false` and can be consumed directly fr
 
 ```toml
 [dependencies]
-lbrn = { git = "https://github.com/pngsvg/lbrn", tag = "v0.2.0" }
-cut-ir = { git = "https://github.com/pngsvg/lbrn", tag = "v0.2.0" }
-cutlint = { git = "https://github.com/pngsvg/lbrn", tag = "v0.2.0" }
+lbrn = { git = "https://github.com/pngsvg/lbrn", tag = "v0.2.1" }
+cut-ir = { git = "https://github.com/pngsvg/lbrn", tag = "v0.2.1", features = ["lbrn", "svg", "dxf"] }
+cutlint = { git = "https://github.com/pngsvg/lbrn", tag = "v0.2.1" }
 ```
 
 ## License
