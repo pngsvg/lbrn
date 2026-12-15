@@ -1,8 +1,10 @@
 [package]
 name = "cut-ir"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 publish = false
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/pngsvg/lbrn"
 description = "Canonical 2D CAM intermediate representation, exact curve primitives, and type-enforced verdict invariants"
 
 [features]
